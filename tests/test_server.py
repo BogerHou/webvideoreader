@@ -9,6 +9,10 @@ import server
 
 
 class ServerTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
+        p=patch.object(server, 'DATA', Path(temp.name)); p.start(); self.addCleanup(p.stop)
+
     def test_cdn_allowlist(self):
         for url in ['http://127.0.0.1:8080/secret', 'https://evil-douyinvod.com/a',
                     'https://v.douyinvod.com.evil.test/a', 'https://user:pass@v.douyinvod.com/a',

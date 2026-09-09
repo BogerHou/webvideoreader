@@ -1,11 +1,12 @@
 import {extractDouyinVideo} from './extract.js';
 import {ReadingSession, readingParagraphs, transcriptMarkdown, displayTitle, transcriptBody, jobPhase, readableError} from './reader.js';
 const $ = id => document.getElementById(id);
-const base = 'http://127.0.0.1:8765';
 const session = new ReadingSession();
 const extensionMode = typeof chrome !== 'undefined' && !!chrome.runtime?.id;
+const base = extensionMode ? 'http://127.0.0.1:8765' : location.origin;
 let token='', transcript='', pollTimer, health=null, connected=false, jobState='', summaryState='', readSerial=0, watching=false;
 let preparing=false, lastJob=null, savedJobs=[], currentPage='current', previousPage='current';
+let readingSaved=false, summaryConfig=null, configDirty=false, configBusy=false;
 const scrollPositions={current:0,library:0,settings:0};
 function status(text, error=false) { $('status').textContent=text; $('status').classList.toggle('error',error); }
 function time(s=0) { return `${Math.floor(s/60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')}`; }
@@ -14,10 +15,10 @@ function setConnection(value) {
   $('connection-label').textContent=value?'本机已连接':'未连接';
   $('connection-help').textContent=value?'已连接这台电脑。下次打开会自动连接，无需重新填写。':'请先运行“启动文字稿.command”。首次使用需在下方粘贴连接码，以后会自动记住。';
 }
-async function request(path, body) {
+async function request(path, body, timeout=15000) {
   if(!token) throw new Error('请先在设置中连接本机服务，首次连接后会自动记住。');
   let response;
-  try { response=await fetch(base+path,{method:body===undefined?'GET':'POST',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json','X-Douyin-Reader-Token':token},...(body===undefined?{}:{body:JSON.stringify(body)})}); }
+  try { response=await fetch(base+path,{method:body===undefined?'GET':'POST',signal:AbortSignal.timeout(timeout),headers:{'Content-Type':'application/json','X-Douyin-Reader-Token':token},...(body===undefined?{}:{body:JSON.stringify(body)})}); }
   catch { setConnection(false);throw new Error('本机服务未连接。请运行“启动文字稿.command”，再点击右上角连接状态重试。'); }
   const data=await response.json();
   if(!response.ok){if(response.status===401)setConnection(false);const e=new Error(response.status===401?'连接码已失效，请在设置中重新连接。':data.error||`本机服务返回 ${response.status}`);e.code=response.status;throw e;}
@@ -29,6 +30,7 @@ function selectView(view) {
   $('summary-view').hidden=view!=='summary';$('transcript-view').hidden=view!=='transcript';
 }
 function navigate(page) {
+  ++readSerial;
   scrollPositions[currentPage]=window.scrollY;
   if(page==='settings'&&currentPage!=='settings')previousPage=currentPage;
   currentPage=page;
@@ -36,6 +38,8 @@ function navigate(page) {
   for(const p of ['current','library']){$(p+'-nav').classList.toggle('selected',page===p);if(page===p)$(p+'-nav').setAttribute('aria-current','page');else $(p+'-nav').removeAttribute('aria-current');}
   window.scrollTo(0,scrollPositions[page]);
   if(page==='library')refreshJobs();
+  if(page==='settings'&&!configDirty&&!configBusy)loadSummarySettings();
+  if(page==='current'&&!readingSaved)watchCurrent();
 }
 function updateProgress() {
   const phase=jobPhase(lastJob,preparing);$('progress').hidden=!phase;
@@ -58,8 +62,9 @@ function updateButtons() {
   $('summarize').disabled=!transcript||!connected||!health?.summaryConfigured||['queued','running','done'].includes(summaryState);
   $('summarize').textContent=summaryState==='done'?'全文总结已保存':summaryState==='error'?'重试全文总结':'生成全文总结';
   $('summarize').hidden=!health?.summaryConfigured;
-  $('summary-hint').textContent=health?.summaryConfigured?`将完整文字稿发送至 ${health.summaryHost}（${health.summaryModel}）。`:'全文总结需先配置模型，可在设置中查看。';
-  $('model-settings').textContent=health?.summaryConfigured?`已配置 ${health.summaryModel}（${health.summaryHost}）。只有主动点击生成全文总结才会发送文字稿。`:'未配置总结模型。语音转文字可以独立使用；接入方式见项目使用说明。';
+  $('summary-hint').textContent=health?.summaryConfigured?`将完整文字稿发送至 ${health.summaryHost}（${health.summaryModel}）。`:'配置一个总结模型后，可以根据完整文字稿提炼要点。';
+  $('configure-summary').hidden=!!health?.summaryConfigured;
+  $('model-settings').textContent=health?.summaryConfigured?`已配置 ${health.summaryModel}（${health.summaryHost}）。只有主动点击生成全文总结才会发送文字稿。`:'未启用总结模型。填好下方配置后，即可在摘要页手动生成全文总结。';
   updateProgress();
 }
 function showVideo(v) {
@@ -80,7 +85,7 @@ function showVideo(v) {
 async function extractCurrent() {
   if(!extensionMode)return request('/api/sample');
   const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
-  if(!tab?.id||!tab.url?.startsWith('https://www.douyin.com/'))throw new Error('请切回抖音视频标签页，再点击识别。');
+  if(!tab?.id||!tab.url?.startsWith('https://www.douyin.com/'))throw new Error('切回抖音视频标签页后，侧栏会自动识别。');
   const results=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:extractDouyinVideo});
   const [stillActive]=await chrome.tabs.query({active:true,currentWindow:true});
   if(stillActive?.id!==tab.id)throw new Error('标签页已切换，请重新识别当前视频。');
@@ -88,10 +93,11 @@ async function extractCurrent() {
   return {...results[0].result,sourceTabId:tab.id};
 }
 async function readCurrent() {
+  readingSaved=false;
   const serial=++readSerial;$('read').disabled=true;$('empty-read').disabled=true;
   try{const v=await extractCurrent();if(serial!==readSerial)return;showVideo(v);if(token)await poll(v.id,session.epoch,true);}
-  catch(e){if(serial===readSerial){if(!session.current)showVideo(null);fail(e);}}
-  finally{if(serial===readSerial){$('read').disabled=false;$('empty-read').disabled=false;}}
+  catch(e){if(serial===readSerial){showVideo(null);fail(e);}}
+  finally{$('read').disabled=false;$('empty-read').disabled=false;}
 }
 function renderJob(job) {
   lastJob=job;jobState=job.state;summaryState=job.summaryState||'';
@@ -121,7 +127,7 @@ function renderLibrary() {
   const matches=savedJobs.filter(j=>`${j.title} ${j.author||''}`.toLocaleLowerCase().includes(query));
   $('jobs').replaceChildren();
   $('library-hint').textContent=query?`找到 ${matches.length} 条稿件`:`最近 ${savedJobs.length} 条任务 · 保存在本机`;
-  for(const job of matches){const button=document.createElement('button');button.className='job';const title=document.createElement('span');title.className='job-title';title.textContent=displayTitle(job.title);const meta=document.createElement('span');meta.className='job-meta';const author=document.createElement('span');author.textContent=[job.author,time(job.duration)].filter(Boolean).join(' · ');const state=document.createElement('span');state.className='job-state'+(job.state==='error'?' error':'');state.textContent=({done:'已保存',running:'转写中',queued:'排队中',error:'需重试'})[job.state]||job.state;meta.append(author,state);button.append(title,meta);button.onclick=()=>{++readSerial;showVideo(job);navigate('current');poll(job.id,session.epoch);};$('jobs').append(button);}
+  for(const job of matches){const button=document.createElement('button');button.className='job';const title=document.createElement('span');title.className='job-title';title.textContent=displayTitle(job.title);const meta=document.createElement('span');meta.className='job-meta';const author=document.createElement('span');author.textContent=[job.author,time(job.duration)].filter(Boolean).join(' · ');const state=document.createElement('span');state.className='job-state'+(job.state==='error'?' error':'');state.textContent=({done:'已保存',running:'转写中',queued:'排队中',error:'需重试'})[job.state]||job.state;meta.append(author,state);button.append(title,meta);button.onclick=()=>{++readSerial;readingSaved=true;showVideo(job);navigate('current');$('page-change').hidden=false;$('page-change-text').textContent='已暂停跟随，可以安心阅读这篇稿件。';poll(job.id,session.epoch);};$('jobs').append(button);}
   if(!matches.length){const p=document.createElement('p');p.className='empty-copy';p.textContent=query?'没有匹配的标题或作者。':'还没有保存的稿件。从当前视频开始生成第一篇。';$('jobs').append(p);}
 }
 async function refreshJobs() {
@@ -131,10 +137,19 @@ async function refreshJobs() {
 }
 async function connect(){health=await request('/api/health');updateButtons();await refreshJobs();}
 async function watchCurrent(){
-  if(watching||!extensionMode||!session.current)return;watching=true;
-  try{const v=await extractCurrent();const changed=v.id!==session.current?.id;$('page-change').hidden=!changed;if(changed)$('page-change-text').textContent=`新视频：${displayTitle(v.title)}`;$('switch-video').hidden=false;}
-  catch{$('page-change').hidden=false;$('page-change-text').textContent='当前页面没有可识别的视频，已为你保留这篇稿件。';$('switch-video').hidden=true;}
-  finally{watching=false;}
+  if(watching||!extensionMode||currentPage!=='current'||readingSaved)return;
+  watching=true;const serial=readSerial;
+  try{
+    const v=await extractCurrent();
+    if(serial!==readSerial||currentPage!=='current'||readingSaved)return;
+    if(v.id!==session.current?.id){
+      ++readSerial;showVideo(v);if(token)void poll(v.id,session.epoch,true);
+    }else session.current={...session.current,...v};
+  }catch(e){
+    if(serial!==readSerial||currentPage!=='current'||readingSaved)return;
+    if(session.current){++readSerial;showVideo(null);}
+    status(e.message);
+  }finally{watching=false;}
 }
 $('read').onclick=readCurrent;$('empty-read').onclick=readCurrent;$('switch-video').onclick=readCurrent;
 $('transcribe').onclick=async()=>{
@@ -146,12 +161,12 @@ $('transcribe').onclick=async()=>{
   }catch(e){if(session.accepts(epoch,v.id)){preparing=false;fail(e);}}
   finally{if(session.accepts(epoch,v.id)){preparing=false;updateButtons();}}
 };
-$('summarize').onclick=async()=>{const v=session.current,epoch=session.epoch;if(!v)return;$('summarize').disabled=true;try{const job=await request('/api/summarize',{id:v.id});if(session.accepts(epoch,v.id)){renderJob(job);await poll(v.id,epoch);}}catch(e){if(session.accepts(epoch,v.id)){updateButtons();fail(e);}}};
+$('summarize').onclick=async()=>{const v=session.current,epoch=session.epoch;if(!v)return;$('summarize').disabled=true;try{const job=await request('/api/summarize',{id:v.id,configRevision:health?.summaryRevision});if(session.accepts(epoch,v.id)){renderJob(job);await poll(v.id,epoch);}}catch(e){if(session.accepts(epoch,v.id)){updateButtons();fail(e);}}};
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(transcript);status('已复制完整原稿');}catch{status('复制失败，请使用“导出”保存文字稿。',true);}};
 $('download').onclick=()=>{const v=session.current;if(!v||!transcript)return;const url=URL.createObjectURL(new Blob([transcriptMarkdown(v,transcript)],{type:'text/markdown;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`抖音文字稿-${v.id}.md`;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);status('已导出 Markdown，请查看浏览器下载记录。');};
-$('current-nav').onclick=()=>navigate('current');$('library-nav').onclick=()=>navigate('library');
+$('current-nav').onclick=()=>{readingSaved=false;navigate('current');};$('library-nav').onclick=()=>navigate('library');
 $('settings-toggle').onclick=$('connection').onclick=()=>navigate('settings');$('close-settings').onclick=()=>navigate(previousPage);
-async function reconnect(save=false){$('settings-status').textContent='正在连接…';$('settings-status').classList.remove('error');const previousToken=token;if(save)token=$('token').value.trim();try{await connect();if(save){if(extensionMode)await chrome.storage.local.set({readerToken:token});else sessionStorage.setItem('readerToken',token);}$('settings-status').textContent='已连接，下次会自动记住。';$('manual-connection').open=false;if(session.current)await poll(session.current.id,session.epoch,true);}catch(e){if(save)token=previousToken;$('settings-status').textContent=e.message;$('settings-status').classList.add('error');$('manual-connection').open=!token;updateButtons();}}
+async function reconnect(save=false){$('settings-status').textContent='正在连接…';$('settings-status').classList.remove('error');const previousToken=token;if(save)token=$('token').value.trim();try{await connect();if(currentPage==='settings'&&!configDirty)await loadSummarySettings();if(save){if(extensionMode)await chrome.storage.local.set({readerToken:token});else sessionStorage.setItem('readerToken',token);}$('settings-status').textContent='已连接，下次会自动记住。';$('manual-connection').open=false;if(session.current)await poll(session.current.id,session.epoch,true);}catch(e){if(save)token=previousToken;$('settings-status').textContent=e.message;$('settings-status').classList.add('error');$('manual-connection').open=!token;updateButtons();}}
 $('reconnect').onclick=()=>reconnect();$('save-settings').onclick=()=>reconnect(true);
 $('refresh-jobs').onclick=refreshJobs;$('job-search').oninput=renderLibrary;
 document.querySelectorAll('[data-view]').forEach(button=>{button.onclick=()=>selectView(button.dataset.view);button.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const view=e.key==='Home'?'transcript':e.key==='End'?'summary':button.dataset.view==='transcript'?'summary':'transcript';selectView(view);$(view+'-tab').focus();}};});
@@ -159,12 +174,52 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&currentPage==='sett
 async function savePreferences(){const preferences={fontSize:$('font-size').value,theme:$('theme').value};applyPreferences(preferences);if(extensionMode)await chrome.storage.local.set({readerPreferences:preferences});else localStorage.setItem('readerPreferences',JSON.stringify(preferences));}
 function applyPreferences(p={}){const font=['14','16','18'].includes(p.fontSize)?p.fontSize:'16';const theme=p.theme==='light'?'light':'dark';$('font-size').value=font;$('theme').value=theme;document.documentElement.style.setProperty('--reader-size',font+'px');document.documentElement.dataset.theme=theme;}
 $('font-size').onchange=$('theme').onchange=savePreferences;
+const ARK_BASE='https://ark.cn-beijing.volces.com/api/v3';
+function configStatus(text,error=false){$('summary-config-status').textContent=text;$('summary-config-status').classList.toggle('error',error);}
+function fillSummarySettings(c){
+  summaryConfig=c;configDirty=false;
+  $('summary-enabled').checked=!!c.enabled;
+  $('summary-provider').value=c.apiUrl?c.provider:'ark';
+  $('summary-url').value=c.apiUrl||ARK_BASE;$('summary-model').value=c.model||'';$('summary-key').value='';
+  $('summary-key').placeholder=c.hasKey?'已保存；留空保留原密钥':'粘贴 API Key';
+  $('key-hint').textContent=c.hasKey?'密钥已保存在本机。更改接口地址时需重新填写。':'只保存在这台电脑的本机服务中。';
+  $('clear-summary-key').hidden=!c.hasKey;
+}
+async function loadSummarySettings(){
+  if(!token)return;
+  try{const c=await request('/api/summary-config');if(!configDirty&&!configBusy)fillSummarySettings(c);}
+  catch(e){configStatus(e.code===404?'请重新启动本机服务，以使用模型配置功能。':e.message,true);}
+}
+function draftSummarySettings(){return {enabled:$('summary-enabled').checked,provider:$('summary-provider').value,apiUrl:$('summary-url').value.trim(),model:$('summary-model').value.trim(),apiKey:$('summary-key').value.trim()};}
+function setConfigBusy(busy){configBusy=busy;for(const el of $('summary-config-form').elements)el.disabled=busy;}
+$('summary-config-form').oninput=()=>{configDirty=true;configStatus('有未保存的更改');};
+$('summary-provider').onchange=()=>{
+  configDirty=true;
+  if($('summary-provider').value==='ark')$('summary-url').value=ARK_BASE;
+  configStatus('有未保存的更改');
+};
+$('summary-config-form').onsubmit=async e=>{
+  e.preventDefault();if(configBusy)return;const draft=draftSummarySettings();setConfigBusy(true);configStatus('正在保存…');
+  try{const c=await request('/api/summary-config',draft);fillSummarySettings(c);await connect();configStatus(c.enabled?'已保存并启用。可在摘要页生成全文总结。':'已保存，AI 总结处于停用状态。');}
+  catch(e){configStatus(e.message,true);}finally{setConfigBusy(false);}
+};
+$('test-summary').onclick=async()=>{
+  if(configBusy)return;const draft=draftSummarySettings();setConfigBusy(true);configStatus('正在测试，最多等待 30 秒…');
+  try{const r=await request('/api/summary-test',draft,35000);configStatus(`连接成功 · ${r.model} · ${r.elapsedSeconds} 秒。${configDirty?'配置尚未保存。':''}`);}
+  catch(e){configStatus(e.message,true);}finally{setConfigBusy(false);}
+};
+$('clear-summary-key').onclick=async()=>{
+  if(configBusy)return;setConfigBusy(true);
+  try{const c=await request('/api/summary-config',{...draftSummarySettings(),enabled:false,apiKey:'',clearKey:true});fillSummarySettings(c);await connect();configStatus('已停用总结并清除本机保存的密钥。已开始的总结会继续完成。');}
+  catch(e){configStatus(e.message,true);}finally{setConfigBusy(false);}
+};
+$('configure-summary').onclick=()=>{navigate('settings');$('summary-settings').scrollIntoView({block:'start'});};
 let previewPreferences={};
 if(!extensionMode){try{previewPreferences=JSON.parse(localStorage.getItem('readerPreferences')||'{}')||{};}catch{/* Recover a malformed local preference without losing access to saved work. */}}
 const stored=extensionMode?await chrome.storage.local.get(['readerToken','readerPreferences']):{readerToken:sessionStorage.getItem('readerToken')||'',readerPreferences:previewPreferences};
 token=stored.readerToken||'';$('token').value=token;applyPreferences(stored.readerPreferences);selectView('transcript');setConnection(false);updateButtons();
 if(token){try{await connect();}catch(e){fail(e);}}
 else{$('manual-connection').open=true;navigate('settings');}
-if(extensionMode){await readCurrent();setInterval(watchCurrent,2000);}
+if(extensionMode){await readCurrent();setInterval(watchCurrent,1000);}
 else{$('empty-read').textContent='读取本机测试样本';$('read').textContent='读取测试样本';status('预览使用已保存的测试样本。识别抖音页面请使用扩展。');}
 setInterval(refreshJobs,10000);setInterval(updateProgress,1000);

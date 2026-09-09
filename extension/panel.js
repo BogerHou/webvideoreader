@@ -175,12 +175,13 @@ async function savePreferences(){const preferences={fontSize:$('font-size').valu
 function applyPreferences(p={}){const font=['14','16','18'].includes(p.fontSize)?p.fontSize:'16';const theme=p.theme==='light'?'light':'dark';$('font-size').value=font;$('theme').value=theme;document.documentElement.style.setProperty('--reader-size',font+'px');document.documentElement.dataset.theme=theme;}
 $('font-size').onchange=$('theme').onchange=savePreferences;
 const ARK_BASE='https://ark.cn-beijing.volces.com/api/v3';
+const ARK_DEFAULT_MODEL='deepseek-v4-pro-ga-260813';
 function configStatus(text,error=false){$('summary-config-status').textContent=text;$('summary-config-status').classList.toggle('error',error);}
 function fillSummarySettings(c){
   summaryConfig=c;configDirty=false;
   $('summary-enabled').checked=!!c.enabled;
   $('summary-provider').value=c.apiUrl?c.provider:'ark';
-  $('summary-url').value=c.apiUrl||ARK_BASE;$('summary-model').value=c.model||'';$('summary-key').value='';
+  $('summary-url').value=c.apiUrl||ARK_BASE;$('summary-model').value=c.model||($('summary-provider').value==='ark'?ARK_DEFAULT_MODEL:'');$('summary-key').value='';
   $('summary-key').placeholder=c.hasKey?'已保存；留空保留原密钥':'粘贴 API Key';
   $('key-hint').textContent=c.hasKey?'密钥已保存在本机。更改接口地址时需重新填写。':'只保存在这台电脑的本机服务中。';
   $('clear-summary-key').hidden=!c.hasKey;
@@ -195,7 +196,7 @@ function setConfigBusy(busy){configBusy=busy;for(const el of $('summary-config-f
 $('summary-config-form').oninput=()=>{configDirty=true;configStatus('有未保存的更改');};
 $('summary-provider').onchange=()=>{
   configDirty=true;
-  if($('summary-provider').value==='ark')$('summary-url').value=ARK_BASE;
+  if($('summary-provider').value==='ark'){$('summary-url').value=ARK_BASE;if(!$('summary-model').value.trim())$('summary-model').value=ARK_DEFAULT_MODEL;}
   configStatus('有未保存的更改');
 };
 $('summary-config-form').onsubmit=async e=>{

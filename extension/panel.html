@@ -11,9 +11,9 @@
   <section class="setting-group" id="summary-settings"><h3>全文总结</h3><p id="model-settings" class="muted">未配置总结模型。语音转文字可以独立使用。</p>
     <form id="summary-config-form" autocomplete="off">
       <label class="setting-row toggle-row" for="summary-enabled">启用 AI 总结<input id="summary-enabled" type="checkbox"></label>
-      <label class="field" for="summary-provider">服务商<select id="summary-provider"><option value="ark">火山方舟 / 豆包</option><option value="custom">自定义兼容接口</option></select></label>
-      <label class="field" for="summary-url">接口地址<input id="summary-url" type="url" placeholder="https://ark.cn-beijing.volces.com/api/v3" spellcheck="false"><span class="field-help">支持 Base URL 或完整的 /chat/completions 地址。</span></label>
-      <label class="field" for="summary-model">模型名称 / 推理接入点 ID<input id="summary-model" placeholder="填写控制台提供的模型 ID" spellcheck="false"><span class="field-help">按服务商控制台填写，不是模型的中文展示名。</span></label>
+      <label class="field" for="summary-provider">服务商<select id="summary-provider"><option value="ark">火山方舟（豆包 / DeepSeek）</option><option value="custom">自定义兼容接口</option></select></label>
+      <label class="field" for="summary-url">接口地址<input id="summary-url" type="url" value="https://ark.cn-beijing.volces.com/api/v3" placeholder="https://ark.cn-beijing.volces.com/api/v3" spellcheck="false"><span class="field-help">支持 Base URL 或完整的 /chat/completions 地址。</span></label>
+      <label class="field" for="summary-model">模型名称 / 推理接入点 ID<input id="summary-model" value="deepseek-v4-pro-ga-260813" placeholder="填写 Model ID 或 ep-… 接入点 ID" spellcheck="false"><span class="field-help">默认使用 DeepSeek-V4-Pro正式版，可改填其他 Model ID 或接入点 ID。</span></label>
       <label class="field" for="summary-key">API Key<input id="summary-key" type="password" placeholder="粘贴 API Key" autocomplete="new-password" spellcheck="false"><span id="key-hint" class="field-help">只保存在这台电脑的本机服务中。</span></label>
       <div class="config-actions"><button id="save-summary" type="submit">保存配置</button><button id="test-summary" type="button" class="secondary">测试连接</button></div>
       <p id="summary-config-status" role="status" aria-live="polite" class="muted"></p>

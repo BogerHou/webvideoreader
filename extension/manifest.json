@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "抖音文字稿",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "minimum_chrome_version": "116",
   "description": "读取当前抖音视频，使用本机语音识别生成文字稿，并展示摘要。",
   "permissions": ["activeTab", "scripting", "sidePanel", "storage"],

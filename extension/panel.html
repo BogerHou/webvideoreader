@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>抖音文字稿</title><link rel="stylesheet" href="panel.css"></head>
+<body>
+  <header><div><span class="eyebrow">DOUYIN READER · 验证版</span><h1>把视频读下来</h1></div><button id="settings-toggle" class="quiet" aria-label="连接设置">设置</button></header>
+  <section id="settings" hidden>
+    <label for="token">本机连接码</label><input id="token" type="password" autocomplete="off" placeholder="粘贴本机服务生成的连接码">
+    <button id="save-settings">保存连接</button><p class="muted">本机服务：127.0.0.1:8765。默认在这台 Mac 上识别音频。</p>
+  </section>
+  <div class="actions"><button id="read">读取当前视频</button><button id="transcribe" disabled>生成全文</button></div>
+  <p id="status" role="status">在抖音停留在一条视频上，点击读取。</p>
+  <article id="video" hidden><h2 id="title"></h2><p class="muted"><span id="meta"></span> · <a id="source" target="_blank" rel="noopener noreferrer">原视频 ↗</a></p></article>
+  <nav aria-label="内容视图"><button class="tab selected" data-view="summary">摘要</button><button class="tab" data-view="transcript">文字稿</button></nav>
+  <section id="summary-view"><p id="summary-source" class="eyebrow">等待视频</p><div id="summary" class="prose">先读重点，再决定是否展开全文。</div><div id="chapters"></div><button id="summarize" class="quiet" disabled>用 AI 重新总结全文</button><p id="summary-hint" class="muted">已有摘要来自抖音；重新总结需要配置模型服务。</p></section>
+  <section id="transcript-view" hidden><p id="transcript-source" class="eyebrow">原始语音转写 · 未人工校对</p><div id="transcript" class="prose">生成全文后显示在这里。章节摘要不会冒充文字稿。</div><div class="actions"><button id="copy" class="quiet" disabled>复制文字稿</button><button id="download" class="quiet" disabled>下载文字稿</button></div></section>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

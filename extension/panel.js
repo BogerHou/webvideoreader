@@ -7,6 +7,8 @@ const base = extensionMode ? 'http://127.0.0.1:8765' : location.origin;
 let token='', transcript='', pollTimer, health=null, connected=false, jobState='', summaryState='', readSerial=0, watching=false;
 let preparing=false, lastJob=null, savedJobs=[], currentPage='current', previousPage='current';
 let readingSaved=false, summaryConfig=null, configDirty=false, configBusy=false;
+let summarySubmitting=false, summarySubmitError='', renderedSummary='';
+const autoSummaryAttempts=new Set();
 const scrollPositions={current:0,library:0,settings:0};
 function status(text, error=false) { $('status').textContent=text; $('status').classList.toggle('error',error); }
 function time(s=0) { return `${Math.floor(s/60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')}`; }
@@ -39,9 +41,10 @@ function navigate(page) {
   window.scrollTo(0,scrollPositions[page]);
   if(page==='library')refreshJobs();
   if(page==='settings'&&!configDirty&&!configBusy)loadSummarySettings();
-  if(page==='current'&&!readingSaved)watchCurrent();
+  if(page==='current'){if(!readingSaved)watchCurrent();if(readingSaved)maybeAutoSummary();}
 }
 function updateProgress() {
+  updateSummaryProgress();
   const phase=jobPhase(lastJob,preparing);$('progress').hidden=!phase;
   if(!phase)return;
   $('progress-label').textContent=phase.label;
@@ -59,20 +62,75 @@ function updateButtons() {
   for(const id of ['copy','download'])$(id).disabled=!transcript;
   $('reading-tools').hidden=!transcript;
   $('read-stats').textContent=transcript?`${Array.from(transcript).length.toLocaleString('zh-CN')} 字符`:'';
-  $('summarize').disabled=!transcript||!connected||!health?.summaryConfigured||['queued','running','done'].includes(summaryState);
-  $('summarize').textContent=summaryState==='done'?'全文总结已保存':summaryState==='error'?'重试全文总结':'生成全文总结';
-  $('summarize').hidden=!health?.summaryConfigured;
-  $('summary-hint').textContent=health?.summaryConfigured?`将完整文字稿发送至 ${health.summaryHost}（${health.summaryModel}）。`:'配置一个总结模型后，可以根据完整文字稿提炼要点。';
-  $('configure-summary').hidden=!!health?.summaryConfigured;
-  $('model-settings').textContent=health?.summaryConfigured?`已配置 ${health.summaryModel}（${health.summaryHost}）。只有主动点击生成全文总结才会发送文字稿。`:'未启用总结模型。填好下方配置后，即可在摘要页手动生成全文总结。';
+  $('model-settings').textContent=health?.summaryConfigured?`已启用 ${health.summaryModel}。文字稿完成后自动生成详细总结；重开已有稿件会补全缺失的总结。`:'自动总结未启用。填写 API Key 并打开“自动生成详细总结”开关，保存后生效。';
   updateProgress();
 }
+function updateSummaryProgress(){
+  const pending=summarySubmitting||['queued','running'].includes(summaryState);
+  let label='等待文字稿', detail='点击“生成文字稿”；完成后会自动开始详细总结。', state='waiting';
+  if(summaryState==='done'){state='done';label='详细总结已完成';detail='已保存到本机，重新打开可直接阅读。';}
+  else if(summaryState==='error'||summarySubmitError){state='error';label='总结失败';detail=lastJob?.summaryError||summarySubmitError;}
+  else if(summaryState==='running'){state='running';label='正在生成详细总结';detail='模型正在整理观点、论证与关键细节。较长视频可能需要几分钟，可继续阅读或关闭侧栏。';}
+  else if(summaryState==='queued'){state='queued';label='总结已排队';detail='等待前一个总结完成，轮到这篇后会自动开始。';}
+  else if(summarySubmitting){state='submitting';label='正在提交总结';detail='正在把这篇完整文字稿加入总结队列。';}
+  else if(!connected){state='disconnected';label='等待本机连接';detail='连接本机服务后恢复任务状态。';}
+  else if(!health?.summaryConfigured){state='unconfigured';label='自动总结未启用';detail='在模型设置中填写 API Key、打开“自动生成详细总结”并保存。';}
+  else if(jobState==='error'){label='等待文字稿完成';detail='先重试语音转写，文字稿完成后会自动生成详细总结。';}
+  else if(transcript){label='准备生成详细总结';detail='根据整篇文字稿整理内容概览、详细要点、方法步骤和重要限制。';}
+  $('summary-task').dataset.state=state;$('summary-task-label').textContent=label;
+  $('summary-task-detail').textContent=detail;
+  $('summary').setAttribute('aria-busy',String(pending));
+  const started=summaryState==='running'?lastJob?.summaryStartedAt:summaryState==='queued'?lastJob?.summaryQueuedAt:null;
+  $('summary-elapsed').textContent=started?`已${summaryState==='queued'?'等待':'用时'} ${time(Math.max(0,Date.now()/1000-started))}`:summaryState==='done'&&lastJob?.summaryElapsedSeconds!=null?`用时 ${time(lastJob.summaryElapsedSeconds)}`:'';
+  $('summarize').hidden=false;
+  $('summarize').disabled=!transcript||!connected||!health?.summaryConfigured||pending||summaryState==='done';
+  $('summarize').textContent=summaryState==='done'?'总结已保存':pending?'正在处理…':state==='error'?'重试详细总结':'生成详细总结';
+  $('configure-summary').hidden=false;
+  $('summary-hint').textContent=health?.summaryConfigured?`全文交由 ${health.summaryModel} 总结 · ${health.summaryHost}`:'模型未启用时，不会发送文字稿。';
+  $('summary-tab').textContent=pending?'摘要 · 生成中':summaryState==='error'||summarySubmitError?'摘要 · 需重试':summaryState==='done'?'摘要 · 已完成':'摘要';
+}
+function renderSummary(text){
+  if(text===renderedSummary)return;renderedSummary=text;$('summary').replaceChildren();
+  let list=null;
+  for(const line of text.split('\n')){
+    if(!line.trim()){list=null;continue;}
+    const heading=line.match(/^#{1,6}\s+(.+)$/), bullet=line.match(/^\s*(?:[-*]|\d+[.)])\s+(.+)$/);
+    const el=document.createElement(heading?'h3':bullet?'li':'p');
+    const value=heading?heading[1]:bullet?bullet[1]:line;
+    // Model output stays text. Only headings, lists and bold have presentation.
+    for(const part of value.split(/(\*\*[^*]+\*\*)/g)){
+      if(part.startsWith('**')&&part.endsWith('**')){const strong=document.createElement('strong');strong.textContent=part.slice(2,-2);el.append(strong);}
+      else el.append(document.createTextNode(part));
+    }
+    if(bullet){if(!list){list=document.createElement('ul');$('summary').append(list);}list.append(el);}
+    else{list=null;$('summary').append(el);}
+  }
+}
+function maybeAutoSummary(){
+  if(currentPage!=='current'||!transcript||!health?.summaryConfigured||!health?.automaticSummarySupported||!connected||summaryState||summarySubmitting||summarySubmitError)return;
+  const key=`${session.current?.id}:${health.summaryRevision}`;
+  if(autoSummaryAttempts.has(key))return;autoSummaryAttempts.add(key);void startSummary(true);
+}
+async function startSummary(automatic=false){
+  const v=session.current,epoch=session.epoch;if(!v||!transcript||summarySubmitting)return;
+  summarySubmitting=true;summarySubmitError='';updateSummaryProgress();
+  try{
+    const job=await request('/api/summarize',{id:v.id,configRevision:health?.summaryRevision,automatic});
+    if(session.accepts(epoch,v.id)){summarySubmitting=false;renderJob(job);await poll(v.id,epoch);}
+  }catch(e){
+    if(session.accepts(epoch,v.id)){
+      summarySubmitError=e.message;summarySubmitting=false;updateSummaryProgress();
+      // A lost POST response may still have started the task; reconcile by GET.
+      if(!e.code)pollTimer=setTimeout(()=>poll(v.id,epoch),2000);
+    }
+  }finally{if(session.accepts(epoch,v.id)){summarySubmitting=false;updateSummaryProgress();}}
+}
 function showVideo(v) {
-  session.select(v);clearTimeout(pollTimer);transcript='';jobState='';summaryState='';lastJob=null;preparing=false;
+  session.select(v);clearTimeout(pollTimer);summarySubmitting=false;summarySubmitError='';renderedSummary='';transcript='';jobState='';summaryState='';lastJob=null;preparing=false;
   $('page-change').hidden=true;$('video').hidden=!v;$('empty-video').hidden=!!v;$('reading').hidden=!v;
   $('video-details').open=false;$('read-stats').textContent='';
-  $('summary-source').textContent=v?.nativeSummary?'抖音已有摘要':'这条视频没有提供摘要';
-  $('summary').textContent=v?.nativeSummary||'可以先阅读文字稿；需要提炼要点时，再使用全文总结。';
+  $('summary-source').textContent='';$('summary').replaceChildren();
+  $('native-summary-details').hidden=!v?.nativeSummary;$('native-summary-text').textContent=v?.nativeSummary||'';
   $('chapters').replaceChildren();$('native-chapters').hidden=!v?.chapters?.length;
   for(const c of v?.chapters||[]){const div=document.createElement('div');div.className='chapter';const stamp=document.createElement('span');stamp.className='chapter-time';stamp.textContent=time(c.start);const heading=document.createElement('strong');heading.textContent=c.title;div.append(stamp,heading);if(c.detail){const p=document.createElement('p');p.textContent=c.detail;div.append(p);}$('chapters').append(div);}
   $('transcript').classList.add('empty-copy');$('transcript').textContent='点一下“生成文字稿”，就能在这里阅读全文。处理期间可以继续刷视频。';
@@ -112,10 +170,10 @@ function renderJob(job) {
     status('已保存到本机资料库');
   }else if(job.state==='error'){status(readableError(job.error)||'转写失败，可以重试。',true);$('transcript').textContent='转写还没有完成。可以重试，或先阅读已有摘要。';}
   else{status('');$('transcript').textContent='全文完成后会自动显示在这里，也会保存到资料库。';}
-  if(summaryState==='done'){$('summary-source').textContent=`根据完整文字稿生成 · ${job.summaryModel}`;$('summary').textContent=job.summary;}
-  else if(summaryState==='error')status(job.summaryError,true);
-  else if(['queued','running'].includes(summaryState))status('正在生成全文总结，可以继续阅读。');
+  if(summaryState){summarySubmitError='';}
+  if(summaryState==='done'){$('summary-source').textContent=`根据完整文字稿生成 · ${job.summaryModel||'AI 总结'}`;renderSummary(job.summary||'');}
   updateButtons();
+  maybeAutoSummary();
 }
 async function poll(id,epoch,optional=false) {
   clearTimeout(pollTimer);
@@ -144,7 +202,7 @@ async function watchCurrent(){
     if(serial!==readSerial||currentPage!=='current'||readingSaved)return;
     if(v.id!==session.current?.id){
       ++readSerial;showVideo(v);if(token)void poll(v.id,session.epoch,true);
-    }else session.current={...session.current,...v};
+    }else {session.current={...session.current,...v};maybeAutoSummary();}
   }catch(e){
     if(serial!==readSerial||currentPage!=='current'||readingSaved)return;
     if(session.current){++readSerial;showVideo(null);}
@@ -161,7 +219,7 @@ $('transcribe').onclick=async()=>{
   }catch(e){if(session.accepts(epoch,v.id)){preparing=false;fail(e);}}
   finally{if(session.accepts(epoch,v.id)){preparing=false;updateButtons();}}
 };
-$('summarize').onclick=async()=>{const v=session.current,epoch=session.epoch;if(!v)return;$('summarize').disabled=true;try{const job=await request('/api/summarize',{id:v.id,configRevision:health?.summaryRevision});if(session.accepts(epoch,v.id)){renderJob(job);await poll(v.id,epoch);}}catch(e){if(session.accepts(epoch,v.id)){updateButtons();fail(e);}}};
+$('summarize').onclick=()=>startSummary(false);
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(transcript);status('已复制完整原稿');}catch{status('复制失败，请使用“导出”保存文字稿。',true);}};
 $('download').onclick=()=>{const v=session.current;if(!v||!transcript)return;const url=URL.createObjectURL(new Blob([transcriptMarkdown(v,transcript)],{type:'text/markdown;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`抖音文字稿-${v.id}.md`;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);status('已导出 Markdown，请查看浏览器下载记录。');};
 $('current-nav').onclick=()=>{readingSaved=false;navigate('current');};$('library-nav').onclick=()=>navigate('library');
@@ -201,7 +259,7 @@ $('summary-provider').onchange=()=>{
 };
 $('summary-config-form').onsubmit=async e=>{
   e.preventDefault();if(configBusy)return;const draft=draftSummarySettings();setConfigBusy(true);configStatus('正在保存…');
-  try{const c=await request('/api/summary-config',draft);fillSummarySettings(c);await connect();configStatus(c.enabled?'已保存并启用。可在摘要页生成全文总结。':'已保存，AI 总结处于停用状态。');}
+  try{const c=await request('/api/summary-config',draft);fillSummarySettings(c);await connect();configStatus(c.enabled?'已启用自动总结。新文字稿完成后自动生成；已有稿件返回阅读后补全。':'已保存，AI 总结处于停用状态。');}
   catch(e){configStatus(e.message,true);}finally{setConfigBusy(false);}
 };
 $('test-summary').onclick=async()=>{

@@ -1,6 +1,6 @@
 # 抖音文字稿 · Chrome 扩展
 
-在电脑 Chrome 刷抖音时，用侧栏读取当前视频的已有摘要，在本机生成完整文字稿，也可接入你自己的模型生成基于全文的总结。当前版本 **0.2.1**，修复部分推荐流视频的音轨下载失败。
+在电脑 Chrome 刷抖音时，用侧栏读取当前视频的已有摘要，在本机生成完整文字稿，也可接入你自己的模型生成基于全文的总结。当前版本 **0.3.0**，默认直接阅读文字稿，提供可搜索的资料库、字号与深浅色设置。连接方式和转录引擎保持原样。
 
 ## 启动与安装
 
@@ -10,8 +10,8 @@
 2. Chrome 地址栏打开 `chrome://extensions`，开启开发者模式，点击“加载已解压的扩展程序”。
 3. **选择本项目下的 `extension` 文件夹，不要选择项目根目录。** 所选文件夹的第一层必须有 `manifest.json`。完整安装路径：
    `/Users/simon/Documents/Codex/2026-09-09/douyin-reader/extension`
-4. 在抖音视频页面点击“抖音文字稿”扩展图标，首次在侧栏粘贴连接码并点击“保存并连接”。
-5. 点击“读取当前视频”→“生成全文”。完成后选择“文字稿”，可复制或下载 Markdown。
+4. 在抖音视频页面点击“抖音文字稿”扩展图标，首次在设置的“手动连接”中粘贴连接码并点击“保存并连接”，再点击“完成”。已连接后会自动记住。
+5. 当前视频会自动识别，点击“生成文字稿”。完成后默认显示全文，可复制或导出 Markdown；资料库可以找回历史稿件。
 
 也可以直接启动：
 
@@ -22,7 +22,7 @@ python3 server.py --copy-token
 
 本次使用 macOS、Python 3、BaoCut 0.5.1，本机已经安装 Qwen3-ASR-0.6B 和说话人识别模型。无独立音轨的回退需要 `ffmpeg`，本机已具备。无需下载后手动上传，不需要云端识别额度。
 
-交付安装包位于 `outputs/douyin-reader-extension-0.2.1.zip`，只包含扩展文件。解压后选择含 `manifest.json` 的文件夹即可。本机服务仍需在本项目运行。
+交付安装包位于 `outputs/douyin-reader-extension-0.3.0.zip`，只包含扩展文件。解压后选择含 `manifest.json` 的文件夹即可。本机服务仍需在本项目运行。
 
 从旧版更新：在 Chrome 扩展管理页点击本扩展的“重新加载”按钮，启用新的后台程序。连接码与已完成任务会保留。
 
@@ -84,4 +84,6 @@ python3 server.py
 npm test
 ```
 
-34 项自动测试，覆盖视频归属、预加载排除、段落与全文保留、任务恢复和去重、真实本机 HTTP 总结契约、鉴权、错误响应、媒体回退等。浏览器实现参考 Chrome 官方 [Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel) 与 [跨域请求说明](https://developer.chrome.com/docs/extensions/develop/concepts/network-requests)。
+38 项自动测试，覆盖视频归属、预加载排除、段落与全文保留、任务恢复和去重、真实本机 HTTP 总结契约、鉴权、错误响应、媒体回退，以及简短标题、阅读正文、实际阶段和错误说明。0.3.0 已在用户重载后的真实 Chrome 侧栏验证自动连接、恢复全文与完整复制；设计和后续技术方案见 `设计与技术说明.md`，交付副本为 `outputs/产品与技术方案.md`。
+
+浏览器实现参考 Chrome 官方 [Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel) 与 [跨域请求说明](https://developer.chrome.com/docs/extensions/develop/concepts/network-requests)。

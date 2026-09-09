@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import * as platforms from '../extension/platforms.js';
 import * as reader from '../extension/reader.js';
 
 // Run the shipped panel module with a small DOM/Chrome boundary fake. No browser,
@@ -22,7 +23,8 @@ async function panel(settings={}){
     const data=path==='/api/health'?{summaryConfigured:!!settings.summaryConfigured,summaryRevision:'fixture-revision',automaticSummarySupported:true,summaryModel:'fixture-model',summaryHost:'fixture-provider'}:path==='/api/jobs'?{jobs:Object.values(jobs)}:path==='/api/summary-config'?{provider:'ark',enabled:false,hasKey:false}:jobs[path.split('/').at(-1)];
     return {ok:!!data,status:data?200:404,json:async()=>data||{error:'不存在'}};
   };
-  const args={...reader,extractDouyinVideo:()=>{},document,chrome,location:{origin:'http://fixture'},window:{scrollY:0,scrollTo(){}},fetch,setInterval:()=>{},setTimeout:f=>{timers.push(f);return timers.length},clearTimeout:()=>{},AbortSignal,console};
+  elements['export-content'].value='transcript';elements['export-format'].value='md';
+  const args={...reader,...platforms,extractDouyinVideo:()=>{},document,chrome,location:{origin:'http://fixture'},window:{scrollY:0,scrollTo(){}},fetch,setInterval:()=>{},setTimeout:f=>{timers.push(f);return timers.length},clearTimeout:()=>{},AbortSignal,console};
   const run=new (Object.getPrototypeOf(async function(){}).constructor)(...Object.keys(args),source+'\nreturn {watchCurrent,readCurrent,navigate,session};');
   const api=await run(...Object.values(args));
   return {api,e:elements,calls,jobs,timers,setVideo:v=>current=v,deferExtract:f=>resolveExtract=f,intercept:f=>intercept=f,settle:async()=>{for(let i=0;i<15;i++)await Promise.resolve()}};
@@ -102,4 +104,18 @@ test('总结请求进行时切换视频，旧结果不能覆盖新视频状态',
   await p.api.readCurrent();await p.settle();p.setVideo(B);await p.api.watchCurrent();await p.settle();
   finish({ok:true,status:202,json:async()=>({...A,state:'done',transcript:'A 全文',summaryState:'done',summary:'A 总结'})});await p.settle();
   assert.equal(p.e.title.textContent,B.title);assert.equal(p.e['summary-task-label'].textContent,'等待文字稿');assert.equal(p.e.summary.children.length,0);
+});
+
+test('导出入口在摘要视图也可用；总结完成前只能单独导出全文',async()=>{
+ const p=await panel();p.jobs[A.id]={...A,state:'done',transcript:'完整全文',summaryState:'running'};await p.api.readCurrent();
+ p.e['export-content'].value='both';p.e['export-content'].onchange();assert.equal(p.e.download.disabled,true);assert.match(p.e['export-hint'].textContent,/尚未完成/);
+ p.e['export-content'].value='transcript';p.e['export-content'].onchange();assert.equal(p.e.download.disabled,false);
+ p.jobs[A.id]={...p.jobs[A.id],summaryState:'done',summary:'详细总结'};await p.api.readCurrent();assert.equal(p.e['export-content'].value,'both');assert.equal(p.e.download.disabled,false);assert.equal(p.e['copy-summary'].disabled,false);
+ p.setVideo(B);await p.api.watchCurrent();await p.settle();assert.equal(p.e.download.disabled,true);assert.equal(p.e['copy-summary'].disabled,true);assert.equal(p.e['export-panel'].open,false);
+});
+test('B 站分 P 切换跟随不同 CID 并恢复各自历史全文',async()=>{
+ const p=await panel();const one={id:'bili_BV1AwbV6nEaF_101',platform:'bilibili',title:'课程 · P1',part:1,duration:61},two={...one,id:'bili_BV1AwbV6nEaF_102',title:'课程 · P2',part:2,duration:45};
+ p.jobs[one.id]={...one,state:'done',transcript:'第一 P 的全文'};p.jobs[two.id]={...two,state:'done',transcript:'第二 P 的独立全文'};
+ p.setVideo(one);await p.api.watchCurrent();await p.settle();assert.equal(p.e.title.textContent,one.title);assert.match(p.e.meta.textContent,/B 站 · P1/);
+ p.setVideo(two);await p.api.watchCurrent();await p.settle();assert.equal(p.e.title.textContent,two.title);assert.match(p.e.meta.textContent,/B 站 · P2/);assert.equal(p.calls.some(c=>c.method==='POST'),false);
 });

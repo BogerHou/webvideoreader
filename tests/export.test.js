@@ -1,0 +1,9 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {exportDocument} from '../extension/reader.js';
+const video={id:'bili_BV1AwbV6nEaF_102',platform:'bilibili',part:2,partTitle:'实践',title:'知识 / 示例：内容',author:'作者',url:'https://www.bilibili.com/video/BV1AwbV6nEaF/?p=2'};
+const job={...video,state:'done',transcript:'[00:00] **Speaker 1:** 完整开头\n'+'论据与例子。'.repeat(10000)+'\n最后的重要限制。',summaryState:'done',summary:'## 要点\n完整总结\n'+('总结细节。'.repeat(1000))+'总结结尾。',summaryModel:'configured-model'};
+test('合并 Markdown 完整保留原稿、总结、来源与分 P，无截断',()=>{const a=exportDocument(video,job);assert.ok(a.text.includes(job.transcript));assert.ok(a.text.includes(job.summary));assert.ok(a.text.includes(video.url));assert.match(a.text,/分 P：P2 · 实践/);assert.match(a.text,/模型：configured-model/);assert.match(a.filename,/bili_BV1AwbV6nEaF_102/);assert.ok(!/[<>:"/\\|?*]/.test(a.filename));});
+test('分别导出只包含指定正文，TXT 去掉标题及加粗排版但保留内容',()=>{const t=exportDocument(video,job,'transcript','txt');assert.ok(!t.text.includes(job.summary));assert.ok(t.text.includes('最后的重要限制。'));assert.match(t.text,/\[00:00\] Speaker 1: 完整开头/);assert.ok(!t.text.includes('**Speaker'));assert.match(t.filename,/\.txt$/);const s=exportDocument(video,job,'summary');assert.ok(s.text.includes(job.summary));assert.ok(!s.text.includes(job.transcript));});
+test('总结处理中禁止合并或总结导出，允许单独导出文字稿',()=>{for(const summaryState of ['queued','running','error',undefined]){const j={...job,summaryState,nativeSummary:'平台摘要不是 AI 总结'};assert.throws(()=>exportDocument(video,j),/尚未完成/);assert.throws(()=>exportDocument(video,j,'summary'),/尚未完成/);assert.ok(exportDocument(video,j,'transcript').text.includes(j.transcript));}});
+test('切换后拒绝导出旧稿件或非法选项',()=>{assert.throws(()=>exportDocument({...video,id:'other'},job),/切换/);assert.throws(()=>exportDocument(video,job,'unknown'),/选项/);assert.throws(()=>exportDocument(video,job,'both','pdf'),/选项/);assert.throws(()=>exportDocument(video,{...job,state:'running'}),/文字稿完成/);});

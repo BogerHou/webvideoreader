@@ -1,12 +1,28 @@
 {
   "manifest_version": 3,
-  "name": "抖音文字稿",
-  "version": "0.5.0",
+  "name": "视频文字稿",
+  "version": "0.6.0",
   "minimum_chrome_version": "116",
-  "description": "读取当前抖音视频，使用本机语音识别生成文字稿，并展示摘要。",
-  "permissions": ["activeTab", "scripting", "sidePanel", "storage"],
-  "host_permissions": ["https://www.douyin.com/*", "http://127.0.0.1:8765/*"],
-  "action": {"default_title": "打开抖音文字稿"},
-  "background": {"service_worker": "background.js", "type": "module"},
-  "side_panel": {"default_path": "panel.html"}
+  "description": "自动跟随抖音与哔哩哔哩视频，在本机生成文字稿和 AI 全文总结，支持导出。",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "sidePanel",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.douyin.com/*",
+    "https://www.bilibili.com/*",
+    "http://127.0.0.1:8765/*"
+  ],
+  "action": {
+    "default_title": "打开视频文字稿"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  }
 }

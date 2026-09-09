@@ -1,25 +1,29 @@
-import {extractDouyinVideo} from './extract.js';
+import {platformForUrl, validVideoId, extractorFor} from './platforms.js';
 
 const pending = new Map();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function readVideo(api, tabId) {
-  const results = await api.scripting.executeScript({target: {tabId}, world: 'MAIN', func: extractDouyinVideo});
+async function readVideo(api, tabId, platform, includeMedia = false) {
+  const results = await api.scripting.executeScript({target: {tabId}, world: 'MAIN', func: extractorFor(platform), args: [includeMedia]});
   return results[0]?.result;
 }
 
-async function detailVideo(api, id, timing) {
+async function detailVideo(api, video, timing) {
+  const {id} = video;
+  const platform = video.platform || 'douyin';
+  const url = platform === 'bilibili' ? `https://www.bilibili.com/video/${video.bvid}/?p=${video.part}` : `https://www.douyin.com/video/${id}`;
   let temporary;
   try {
-    temporary = await api.tabs.create({url: `https://www.douyin.com/video/${id}`, active: false});
+    temporary = await api.tabs.create({url, active: false});
     await api.tabs.update(temporary.id, {muted: true});
     const deadline = timing.now() + timing.timeoutMs;
     while (timing.now() < deadline) {
       let result;
-      try { result = await readVideo(api, temporary.id); }
+      try { result = await readVideo(api, temporary.id, platform, true); }
       catch { /* A newly created tab can still be navigating or mounting React. */ }
       if (result) {
         if (result.id !== id) throw new Error('详情页视频编号不一致，已拒绝提交。');
+        if (result.mediaError) throw new Error(result.mediaError);
         if (result.audioSources?.length || result.videoSources?.length) return result;
       }
       await timing.sleep(500);
@@ -32,7 +36,7 @@ async function detailVideo(api, id, timing) {
 }
 
 export function startTranscription(api, input, fetcher = globalThis.fetch, timing = {}) {
-  if (!Number.isInteger(input?.sourceTabId) || !/^\d{15,22}$/.test(input?.id || '')) {
+  if (!Number.isInteger(input?.sourceTabId) || !validVideoId(input?.id)) {
     return Promise.reject(new Error('当前视频编号或标签页无效，请重新读取。'));
   }
   const key = `${input.sourceTabId}:${input.id}`;
@@ -42,12 +46,14 @@ export function startTranscription(api, input, fetcher = globalThis.fetch, timin
     if (!readerToken) throw new Error('请先在设置中保存本机连接码。');
     const sourceTab = await api.tabs.get(input.sourceTabId);
     const page = new URL(sourceTab.url || 'about:blank');
-    if (page.origin !== 'https://www.douyin.com') throw new Error('请切回抖音视频标签页，再重新读取。');
-    const current = await readVideo(api, input.sourceTabId);
+    const platform = platformForUrl(page.href);
+    if (!platform) throw new Error('请切回抖音或 B 站普通视频标签页，再重新读取。');
+    const current = await readVideo(api, input.sourceTabId, platform);
     if (!current || current.id !== input.id) throw new Error('页面已切换视频，请先读取新视频。');
     // Feed props can contain prime CDN URLs that reject downloads with HTTP 403.
     // Resolve this exact video's normal detail page, without changing the feed.
-    const media = page.pathname === `/video/${input.id}` ? current : await detailVideo(api, input.id, {
+    if (current.mediaError) throw new Error(current.mediaError);
+    const media = platform === 'douyin' && page.pathname === `/video/${input.id}` ? current : await detailVideo(api, current, {
       now: timing.now || Date.now, sleep: timing.sleep || wait, timeoutMs: timing.timeoutMs ?? 20000
     });
     // The service worker also submits the task: closing the panel while the

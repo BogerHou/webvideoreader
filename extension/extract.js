@@ -38,7 +38,7 @@ export function extractDouyinVideo() {
   const videoSources = sources(playback.flatMap(a => Array.isArray(a) ? a : list(a?.urlList)));
   const chapter = item.chapterInfo || {};
   return {
-    id: wantedId, url: `https://www.douyin.com/video/${wantedId}`,
+    id: wantedId, platform: 'douyin', url: `https://www.douyin.com/video/${wantedId}`,
     title: String(item.desc || item.itemTitle || '抖音视频'),
     author: String(item.authorInfo?.nickname || item.author?.nickname || ''),
     duration: Number(video.duration || 0) / 1000,

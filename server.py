@@ -39,29 +39,50 @@ SUMMARY_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 TOKEN = ''
 
 
-def check_media_url(value: str) -> str:
+def valid_video_id(value) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r'(?:\d{15,22}|bili_BV[A-Za-z0-9]{10}_[1-9]\d{0,19})', value))
+
+
+def check_media_url(value: str, platform='douyin') -> str:
     url = urlparse(value)
-    if (url.scheme != 'https' or not url.hostname or not url.hostname.endswith('.douyinvod.com')
+    hosts = {'douyin': ('.douyinvod.com',), 'bilibili': ('.bilivideo.com', '.bilivideo.cn')}.get(platform, ())
+    if (url.scheme != 'https' or not url.hostname or not url.hostname.endswith(hosts)
             or url.username or url.password or url.port not in (None, 443)):
-        raise ValueError('只接受当前抖音视频的官方 CDN 音频地址。请重新读取视频。')
+        raise ValueError('只接受当前平台的官方 CDN 媒体地址。请重新读取视频。')
     return value
 
 
 def validate_video(v: dict) -> dict:
-    if not isinstance(v, dict) or not re.fullmatch(r'\d{15,22}', str(v.get('id', ''))):
+    if not isinstance(v, dict) or not valid_video_id(v.get('id')):
         raise ValueError('视频编号无效。')
+    platform = v.get('platform', 'douyin')
+    identity = {}
+    if platform == 'bilibili':
+        bvid, cid, part = v.get('bvid'), v.get('cid'), v.get('part')
+        if (not isinstance(bvid, str) or not re.fullmatch(r'BV[A-Za-z0-9]{10}', bvid)
+                or not isinstance(cid, str) or not re.fullmatch(r'[1-9]\d{0,19}', cid)
+                or type(part) is not int or not 1 <= part <= 10000 or v['id'] != f'bili_{bvid}_{cid}'):
+            raise ValueError('B 站视频与分 P 编号不一致。')
+        canonical = f'https://www.bilibili.com/video/{bvid}/?p={part}'
+        identity = {'bvid': bvid, 'cid': cid, 'part': part, 'partTitle': str(v.get('partTitle', ''))[:1000]}
+    elif platform == 'douyin' and re.fullmatch(r'\d{15,22}', v['id']):
+        canonical = f"https://www.douyin.com/video/{v['id']}"
+    else:
+        raise ValueError('视频平台或编号无效。')
+    if v.get('mediaError'):
+        raise ValueError('当前视频没有完整的可用音轨，请在原页面确认播放状态。')
     sources = v.get('audioSources') or v.get('videoSources') or []
     if not isinstance(sources, list) or not sources:
         raise ValueError('这条视频没有可用的音轨或视频源。请重新读取，直播和图文暂不支持。')
     if any(not isinstance(a, dict) or not isinstance(a.get('url'), str) for a in sources[:4]):
         raise ValueError('媒体地址格式无效。')
-    sources = [{'url': check_media_url(a['url'])} for a in sources[:4]]
+    sources = [{'url': check_media_url(a['url'], platform)} for a in sources[:4]]
     duration = float(v.get('duration', 0))
     if not 0 < duration <= 7200:
         raise ValueError('暂支持两小时以内的视频。')
-    return {'id': str(v['id']), 'title': str(v.get('title', '抖音视频'))[:1000],
+    return {'id': v['id'], 'platform': platform, **identity, 'title': str(v.get('title', '视频'))[:1000],
             'author': str(v.get('author', ''))[:100], 'duration': duration,
-            'url': f"https://www.douyin.com/video/{v['id']}", 'audioSources': sources,
+            'url': canonical, 'audioSources': sources,
             'mediaKind': 'audio' if v.get('audioSources') else 'video',
             'nativeSummary': str(v.get('nativeSummary', ''))[:20000],
             'chapters': [{'start': float(c.get('start', 0)), 'title': str(c.get('title', ''))[:500],
@@ -70,17 +91,22 @@ def validate_video(v: dict) -> dict:
 
 
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
+    def __init__(self, platform='douyin'):
+        super().__init__()
+        self.platform = platform
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        check_media_url(newurl)
+        check_media_url(newurl, self.platform)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def download_audio(video: dict, output: Path):
-    opener = urllib.request.build_opener(SafeRedirect())
+    platform = video.get('platform', 'douyin')
+    opener = urllib.request.build_opener(SafeRedirect(platform))
     for source in video['audioSources']:
         try:
-            req = urllib.request.Request(check_media_url(source['url']), headers={
-                'Referer': 'https://www.douyin.com/', 'User-Agent': 'Mozilla/5.0'})
+            req = urllib.request.Request(check_media_url(source['url'], platform), headers={
+                'Referer': 'https://www.bilibili.com/' if platform == 'bilibili' else 'https://www.douyin.com/', 'User-Agent': 'Mozilla/5.0'})
             with opener.open(req, timeout=30) as response, output.open('wb') as dst:
                 if int(response.headers.get('Content-Length', 0)) > MAX_AUDIO:
                     raise ValueError('音频超过验证版 128 MB 上限。')
@@ -96,7 +122,7 @@ def download_audio(video: dict, output: Path):
             return
         except (OSError, ValueError):
             continue
-    raise ValueError('音轨下载失败，地址可能已过期。请在抖音重新读取视频，再生成全文。')
+    raise ValueError('音轨下载失败，地址可能已过期。请回到原视频页面重新读取，再生成全文。')
 
 
 def parse_cli_output(output: str) -> dict:
@@ -136,6 +162,14 @@ def update_job(id: str, **fields):
         save_job(JOBS[id])
 
 
+def recognized_text(transcript: str) -> str:
+    # Count speech, not BaoCut's title, timestamps or speaker labels. A long
+    # video title must not turn an almost-silent recording into a usable draft.
+    body = transcript.split('\n\n## Transcript\n\n', 1)[-1]
+    body = re.sub(r'(?m)^\[\d{2,}:\d{2}(?::\d{2})?\]\s*(?:\*\*[^\n*]+\*\*\s*)?', '', body)
+    return re.sub(r'[\W_]+', '', body)
+
+
 def process(video: dict):
     id = video['id']
     start = time.monotonic()
@@ -159,7 +193,7 @@ def process(video: dict):
                 media.unlink(missing_ok=True)
         else:
             download_audio(video, audio)
-        update_job(id, message='正在本机转写与区分说话人，可继续浏览抖音。')
+        update_job(id, message='正在本机转写与区分说话人，可继续浏览视频。')
         result = cli('transcribe', str(audio), '--model', 'qwen3-asr-0.6b', '--source-lang', 'zh',
                      '--title', video['title'], '--desc', f"来源：{video['url']}；作者：{video['author']}。原始转写技术验证。")
         pid = result['projectId']
@@ -175,8 +209,8 @@ def process(video: dict):
         out = DATA / f'{id}.md'
         cli('export', pid, '--markdown', '--output', str(out), timeout=60)
         transcript = out.read_text()
-        if len(transcript.strip()) < 40:
-            raise RuntimeError('识别结果过短，未生成可用文字稿。')
+        if len(recognized_text(transcript)) < 12:
+            raise RuntimeError('只识别到极少人声，未生成可用文字稿。当前仅转写声音，不提取画面字幕。')
         update_job(id, state='done', message='原始文字稿已生成，未人工校对。', transcript=transcript,
                    elapsedSeconds=round(time.monotonic()-start, 2), auditExitCode=audit.returncode)
     except Exception as exc:
@@ -193,9 +227,10 @@ def submit(video: dict) -> dict:
         if old and old['state'] != 'error':
             return old.copy()
         job = {'id': clean['id'], 'title': clean['title'], 'state': 'queued',
-               'message': '任务已排队，可以继续浏览抖音。', 'createdAt': time.time(),
+               'message': '任务已排队，可以继续浏览视频。', 'createdAt': time.time(),
                'url': clean['url'], 'author': clean['author'], 'duration': clean['duration'], 'mediaKind': clean['mediaKind'],
-               'nativeSummary': clean['nativeSummary'], 'chapters': clean['chapters']}
+               'nativeSummary': clean['nativeSummary'], 'chapters': clean['chapters'],
+               **{k: clean[k] for k in ('platform', 'bvid', 'cid', 'part', 'partTitle') if k in clean}}
         JOBS[clean['id']] = job
         save_job(job)
     POOL.submit(process, clean)
@@ -490,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         # Only explicit static UI files; the data directory is never served.
-        paths = {'/':'panel.html', '/panel.html':'panel.html', '/panel.css':'panel.css', '/panel.js':'panel.js', '/extract.js':'extract.js', '/reader.js':'reader.js'}
+        paths = {'/':'panel.html', '/panel.html':'panel.html', '/panel.css':'panel.css', '/panel.js':'panel.js', '/extract.js':'extract.js', '/reader.js':'reader.js', '/bilibili.js':'bilibili.js', '/platforms.js':'platforms.js'}
         if self.path in paths:
             file = ROOT / 'extension' / paths[self.path]
             mime = {'.html':'text/html', '.js':'text/javascript', '.css':'text/css'}[file.suffix]
@@ -573,7 +608,7 @@ def initialize():
                 job.update(state='error', error='本机服务曾重启，请重新提交。')
             if job.get('summaryState') in ('queued', 'running'):
                 job.update(summaryState='error', summaryError='总结被服务重启中断，请点击重试。')
-            if not re.fullmatch(r'\d{15,22}', str(job.get('id', ''))):
+            if not valid_video_id(job.get('id')):
                 continue
             JOBS[job['id']] = job
             save_job(job)

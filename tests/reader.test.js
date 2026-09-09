@@ -23,7 +23,7 @@ test('长描述只压缩显示标题，原始描述和导出保留全文',()=>{
   const exported=transcriptMarkdown({title,id:'123',url:'https://www.douyin.com/video/123'},'完整正文');
   assert.ok(exported.includes(title));
   assert.equal(displayTitle('😀'.repeat(80)), '😀'.repeat(64)+'…');
-  assert.equal(displayTitle(''), '抖音视频');
+  assert.equal(displayTitle(''), '视频');
 });
 test('阅读层去除已知导出标题，不删正文、时间标记或未知文档格式',()=>{
   const body='[00:00] **Speaker 1:** 开头。\n\n中间包含 # 标题和 ## Transcript 字样。\n最后一句。';

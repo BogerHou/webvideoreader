@@ -72,3 +72,21 @@ test('缺少连接码或非抖音标签页时不创建临时页',async()=>{
   await assert.rejects(background.startTranscription(other.api,{sourceTabId:11,id},other.fetcher,other.timing),/抖音/);
   assert.equal(other.calls.created.length,0);
 });
+
+function biliFixture({wrongPart=false,switched=false}={}){
+ const f=browserFixture({detail:true});const bvid='BV1AwbV6nEaF',cid='102';
+ const current={id:`bili_${bvid}_${cid}`,platform:'bilibili',bvid,cid,part:2,title:'课程 · P2',duration:45,url:`https://www.bilibili.com/video/${bvid}/?p=2`,audioSources:[],videoSources:[]};
+ f.api.tabs.get=async()=>({id:11,url:current.url});
+ f.calls.scripts=[];
+ f.api.scripting.executeScript=async o=>{f.calls.scripts.push({name:o.func.name,args:o.args,tabId:o.target.tabId});return [{result:o.target.tabId===11?{...current,...(switched?{id:`bili_${bvid}_103`}:{})}:{...current,id:wrongPart?`bili_${bvid}_101`:current.id,audioSources:[{url:'https://upos.bilivideo.com/part2'}]}}]};
+ return {...f,current};
+}
+test('B 站在后台新建同一分 P 详情文档取得新音轨，不使用当前页的旧播放数据',async()=>{
+ const f=biliFixture();await background.startTranscription(f.api,{sourceTabId:11,id:f.current.id},f.fetcher,f.timing);
+ assert.deepEqual(f.calls.created,[{url:f.current.url,active:false}]);assert.deepEqual(f.calls.removed,[22]);assert.equal(f.calls.posted.length,1);
+ assert.deepEqual(f.calls.scripts.map(s=>s.args),[[false],[true]]);assert.ok(f.calls.scripts.every(s=>s.name==='extractBilibiliVideo'));
+ const sent=JSON.parse(f.calls.posted[0].options.body).video;assert.equal(sent.part,2);assert.equal(sent.cid,'102');
+});
+test('B 站详情回到了 P1 或用户已切到其他 P 时拒绝错误归属',async()=>{
+ for(const options of [{wrongPart:true},{switched:true}]){const f=biliFixture(options);await assert.rejects(background.startTranscription(f.api,{sourceTabId:11,id:f.current.id},f.fetcher,f.timing),/编号|切换/);assert.equal(f.calls.posted.length,0);}
+});

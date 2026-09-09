@@ -62,7 +62,7 @@ async function extractCurrent() {
   const [stillActive]=await chrome.tabs.query({active:true,currentWindow:true});
   if (stillActive?.id!==tab.id) throw new Error('标签页已切换，请重新读取当前视频。');
   if(!results[0]?.result) throw new Error('当前视频数据尚未加载，直播或此页面暂不支持。');
-  return results[0].result;
+  return {...results[0].result, sourceTabId:tab.id};
 }
 async function readCurrent() {
   const serial=++readSerial;
@@ -143,7 +143,14 @@ $('transcribe').onclick=async()=>{
     const fresh=await extractCurrent();
     if(!session.accepts(epoch,v.id))return;
     if(fresh.id!==v.id)throw new Error('页面已换到另一条视频，请先点击“读取新视频”。');
-    const job=await request('/api/jobs',{video:fresh});
+    let job;
+    if(extensionMode) {
+      status('正在后台确认当前视频并获取媒体地址，可以继续浏览…');
+      const result=await chrome.runtime.sendMessage({type:'start-transcription',sourceTabId:fresh.sourceTabId,id:fresh.id});
+      if(result?.error)throw new Error(result.error);
+      if(!result?.job)throw new Error('请在 Chrome 扩展管理页重新加载“抖音文字稿”，更新后台程序。');
+      job=result.job;
+    } else job=await request('/api/jobs',{video:fresh});
     if(session.accepts(epoch,v.id)){renderJob(job);await poll(v.id,epoch);await refreshJobs();}
   }catch(e){if(session.accepts(epoch,v.id)){updateButtons();fail(e);}}
 };

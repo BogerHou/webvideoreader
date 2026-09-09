@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as background from '../extension/background.js';
+
+const id='7666804016101199139';
+const video=(idValue=id,url='https://v26-web.douyinvod.com/fresh-audio')=>({id:idValue,title:'当前视频',duration:1605,audioSources:[{url}],videoSources:[]});
+function browserFixture({wrongId=false,neverReady=false,detail=false}={}) {
+  let ticks=0,reads=0;
+  const calls={created:[],removed:[],posted:[],updated:[]};
+  const api={
+    tabs:{get:async tabId=>({id:tabId,url:detail?`https://www.douyin.com/video/${id}`:'https://www.douyin.com/?recommend=1'}),
+      create:async options=>{calls.created.push(options);return {id:22};},
+      update:async (tabId,options)=>calls.updated.push({tabId,options}),
+      remove:async tabId=>calls.removed.push(tabId)},
+    storage:{local:{get:async()=>({readerToken:'test-token'})}},
+    scripting:{executeScript:async ({target})=>{
+      if(target.tabId===11)return [{result:video(id,'https://v26-web-prime.douyinvod.com/refused-audio')}];
+      if(neverReady||++reads<2)return [];
+      return [{result:video(wrongId?'7682986438648411364':id)}];
+    }}
+  };
+  const fetcher=async(url,options)=>{
+    calls.posted.push({url,options});
+    // Reproduce the observed CDN difference: feed source fails, detail source works.
+    const sent=JSON.parse(options.body).video;
+    if(sent.audioSources[0].url.includes('-prime.'))return {ok:false,json:async()=>({error:'HTTP 403'})};
+    return {ok:true,json:async()=>({id:sent.id,state:'queued'})};
+  };
+  const timing={now:()=>ticks,sleep:async ms=>{ticks+=ms;},timeoutMs:1000};
+  return {api,calls,fetcher,timing};
+}
+
+test('推荐流拒绝下载时，后台获取同一视频详情源再提交，不打断原标签页',async()=>{
+  const {api,calls,fetcher,timing}=browserFixture();
+  const job=await background.startTranscription(api,{sourceTabId:11,id},fetcher,timing);
+  assert.equal(job.id,id);assert.deepEqual(calls.created,[{url:`https://www.douyin.com/video/${id}`,active:false}]);
+  assert.deepEqual(calls.removed,[22]);assert.deepEqual(calls.updated,[{tabId:22,options:{muted:true}}]);assert.equal(calls.posted.length,1);
+  const sent=JSON.parse(calls.posted[0].options.body).video;
+  assert.equal(sent.id,id);assert.ok(!sent.audioSources[0].url.includes('-prime.'));
+  assert.equal(calls.posted[0].url,'http://127.0.0.1:8765/api/jobs');
+});
+test('后台执行完整提交，侧栏不必继续等待或保持打开',async()=>{
+  const {api,calls,fetcher,timing}=browserFixture();
+  const work=background.startTranscription(api,{sourceTabId:11,id},fetcher,timing);
+  await work;assert.equal(calls.posted.length,1);assert.equal(calls.posted[0].options.headers['X-Douyin-Reader-Token'],'test-token');
+});
+test('详情页返回其他视频时拒绝提交，并关闭自己创建的临时页',async()=>{
+  const {api,calls,fetcher,timing}=browserFixture({wrongId:true});
+  await assert.rejects(background.startTranscription(api,{sourceTabId:11,id},fetcher,timing),/视频编号/);
+  assert.equal(calls.posted.length,0);assert.deepEqual(calls.removed,[22]);
+});
+test('详情数据一直未就绪时给出错误并清理临时页，不提交预载内容',async()=>{
+  const {api,calls,fetcher,timing}=browserFixture({neverReady:true});
+  await assert.rejects(background.startTranscription(api,{sourceTabId:11,id},fetcher,timing),/加载/);
+  assert.equal(calls.posted.length,0);assert.deepEqual(calls.removed,[22]);
+});
+test('发起前原标签页已切换视频时，拒绝错误归属',async()=>{
+  const {api,calls,fetcher,timing}=browserFixture();
+  await assert.rejects(background.startTranscription(api,{sourceTabId:11,id:'7682986438648411364'},fetcher,timing),/切换/);
+  assert.equal(calls.created.length,0);assert.equal(calls.posted.length,0);
+});
+test('并发重复点击只创建一个临时页、提交一次任务',async()=>{
+  const {api,calls,fetcher,timing}=browserFixture();
+  const [a,b]=await Promise.all([background.startTranscription(api,{sourceTabId:11,id},fetcher,timing),background.startTranscription(api,{sourceTabId:11,id},fetcher,timing)]);
+  assert.equal(a.id,b.id);assert.equal(calls.created.length,1);assert.equal(calls.posted.length,1);
+});
+test('缺少连接码或非抖音标签页时不创建临时页',async()=>{
+  const f=browserFixture();f.api.storage.local.get=async()=>({});
+  await assert.rejects(background.startTranscription(f.api,{sourceTabId:11,id},f.fetcher,f.timing),/连接码/);
+  assert.equal(f.calls.created.length,0);
+  const other=browserFixture();other.api.tabs.get=async()=>({url:'https://example.com/'});
+  await assert.rejects(background.startTranscription(other.api,{sourceTabId:11,id},other.fetcher,other.timing),/抖音/);
+  assert.equal(other.calls.created.length,0);
+});

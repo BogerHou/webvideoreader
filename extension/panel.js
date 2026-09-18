@@ -5,6 +5,7 @@ const session = new ReadingSession();
 const extensionMode = typeof chrome !== 'undefined' && !!chrome.runtime?.id;
 const base = extensionMode ? 'http://127.0.0.1:8765' : location.origin;
 let token='', transcript='', pollTimer, health=null, connected=false, jobState='', summaryState='', readSerial=0, watching=false;
+let helperConnecting=false, connectionAttempt=null, connectionError='', lastAutoConnect=0;
 let preparing=false, lastJob=null, savedJobs=[], currentPage='current', previousPage='current';
 let readingSaved=false, summaryConfig=null, configDirty=false, configBusy=false;
 let exportChoiceTouched=false;
@@ -15,14 +16,18 @@ function status(text, error=false) { $('status').textContent=text; $('status').c
 function time(s=0) { return `${Math.floor(s/60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')}`; }
 function setConnection(value) {
   connected=value; $('connection').classList.toggle('connected',value);
-  $('connection-label').textContent=value?'本机已连接':'未连接';
-  $('connection-help').textContent=value?'已连接这台电脑。下次打开会自动连接，无需重新填写。':'请先运行“启动文字稿.command”。首次使用需在下方粘贴连接码，以后会自动记住。';
+  $('connection-label').textContent=value?'本机已连接':helperConnecting?'正在启动…':'未连接';
+  $('connection-help').textContent=value?'已连接。下次打开侧栏会自动启动服务并连接，无需填写连接码。':'首次使用，请将“视频文字稿助手.app”放进应用程序并打开一次。之后侧栏会自动连接。';
+  $('connection-notice').hidden=value;
+  $('connection-notice-text').textContent=helperConnecting?'正在启动并连接本机服务…':connectionError||'正在连接本机助手…';
+  $('reconnect').disabled=helperConnecting;$('restart-helper').disabled=helperConnecting;
+  $('reconnect').textContent=helperConnecting?'正在连接…':'连接本机助手';
 }
 async function request(path, body, timeout=15000) {
   if(!token) throw new Error('请先在设置中连接本机服务，首次连接后会自动记住。');
   let response;
   try { response=await fetch(base+path,{method:body===undefined?'GET':'POST',signal:AbortSignal.timeout(timeout),headers:{'Content-Type':'application/json','X-Douyin-Reader-Token':token},...(body===undefined?{}:{body:JSON.stringify(body)})}); }
-  catch { setConnection(false);throw new Error('本机服务未连接。请运行“启动文字稿.command”，再点击右上角连接状态重试。'); }
+  catch { connectionError='本机服务连接中断，正在等待重新连接。';setConnection(false);throw new Error(connectionError); }
   const data=await response.json();
   if(!response.ok){if(response.status===401)setConnection(false);const e=new Error(response.status===401?'连接码已失效，请在设置中重新连接。':data.error||`本机服务返回 ${response.status}`);e.code=response.status;throw e;}
   setConnection(true);return data;
@@ -55,11 +60,11 @@ function updateProgress() {
 function updateButtons() {
   const v=session.current,busy=preparing||['queued','running'].includes(jobState);
   const hasMedia=extensionMode||v?.audioSources?.length||v?.videoSources?.length;
-  $('transcribe').disabled=!v||!!v.mediaError||!hasMedia||!connected||busy||jobState==='done';
+  $('transcribe').disabled=!v||!!v.mediaError||!hasMedia||!connected||health?.transcriptionAvailable===false||busy||jobState==='done';
   $('transcribe').textContent=jobState==='error'?'重试转写':'生成文字稿';
   document.querySelector('.generate-row').hidden=busy||jobState==='done';
   $('task-area').hidden=!v||jobState==='done';
-  $('task-hint').textContent=v?.mediaError|| (connected?'在本机处理，可继续刷视频':'先连接本机服务');
+  $('task-hint').textContent=v?.mediaError|| (health?.transcriptionAvailable===false?'请先安装 BaoCut 转录引擎':connected?'在本机处理，可继续刷视频':'先连接本机服务');
   $('copy').disabled=!transcript;updateExport();
   $('reading-tools').hidden=!transcript;
   $('read-stats').textContent=transcript?`${Array.from(transcript).length.toLocaleString('zh-CN')} 字符`:'';
@@ -203,7 +208,35 @@ async function refreshJobs() {
   try{const result=await request('/api/jobs');const changed=JSON.stringify(result.jobs)!==JSON.stringify(savedJobs);savedJobs=result.jobs;$('job-count').textContent=savedJobs.length?String(savedJobs.length):'';if(changed||!$('jobs').children.length)renderLibrary();updateButtons();}
   catch(e){$('library-hint').textContent=e.message;updateButtons();}
 }
-async function connect(){health=await request('/api/health');updateButtons();await refreshJobs();}
+async function connect({manual=false,restart=false}={}){
+  if(connectionAttempt)return connectionAttempt;
+  const task=(async()=>{
+    try{
+      if(restart||!token)throw new Error('需要本机助手');
+      health=await request('/api/health');
+    }catch(previous){
+      if(!extensionMode||manual)throw previous;
+      helperConnecting=true;connectionError='';setConnection(false);
+      try{
+        const response=await chrome.runtime.sendMessage({type:'connect-helper',restart});
+        if(response?.error)throw new Error(response.error);
+        if(!response?.ok||!response.token)throw new Error('请重载“视频文字稿”扩展，再打开侧栏连接本机助手。');
+        token=response.token;$('token').value=token;
+        health=await request('/api/health');
+      }finally{helperConnecting=false;setConnection(connected);}
+    }
+    connectionError='';setConnection(true);updateButtons();await refreshJobs();
+  })();
+  connectionAttempt=task;
+  try{await task;}catch(e){connectionError=e.message;setConnection(false);throw e;}
+  finally{connectionAttempt=null;}
+}
+async function automaticReconnect(){
+  if(connected||helperConnecting||connectionAttempt||Date.now()-lastAutoConnect<60000)return;
+  lastAutoConnect=Date.now();
+  try{await connect();if(session.current)await poll(session.current.id,session.epoch,true);}
+  catch(e){$('settings-status').textContent=e.message;updateButtons();}
+}
 async function watchCurrent(){
   if(watching||!extensionMode||currentPage!=='current'||readingSaved)return;
   watching=true;const serial=readSerial;
@@ -242,8 +275,32 @@ $('download').onclick=()=>{
 };
 $('current-nav').onclick=()=>{readingSaved=false;navigate('current');};$('library-nav').onclick=()=>navigate('library');
 $('settings-toggle').onclick=$('connection').onclick=()=>navigate('settings');$('close-settings').onclick=()=>navigate(previousPage);
-async function reconnect(save=false){$('settings-status').textContent='正在连接…';$('settings-status').classList.remove('error');const previousToken=token;if(save)token=$('token').value.trim();try{await connect();if(currentPage==='settings'&&!configDirty)await loadSummarySettings();if(save){if(extensionMode)await chrome.storage.local.set({readerToken:token});else sessionStorage.setItem('readerToken',token);}$('settings-status').textContent='已连接，下次会自动记住。';$('manual-connection').open=false;if(session.current)await poll(session.current.id,session.epoch,true);}catch(e){if(save)token=previousToken;$('settings-status').textContent=e.message;$('settings-status').classList.add('error');$('manual-connection').open=!token;updateButtons();}}
+async function reconnect(save=false,restart=false){
+  $('settings-status').textContent=restart?'正在安全重启…':'正在连接…';$('settings-status').classList.remove('error');
+  const previousToken=token;if(save)token=$('token').value.trim();
+  try{
+    await connect({manual:save,restart});
+    if(currentPage==='settings'&&!configDirty)await loadSummarySettings();
+    if(save){if(extensionMode)await chrome.storage.local.set({readerToken:token});else sessionStorage.setItem('readerToken',token);}
+    $('settings-status').textContent='已连接。以后打开侧栏即可使用。';$('manual-connection').open=false;
+    if(session.current)await poll(session.current.id,session.epoch,true);
+  }catch(e){
+    if(save)token=previousToken;
+    $('settings-status').textContent=e.message;$('settings-status').classList.add('error');
+    // A refused restart must leave an active task and its connection intact.
+    if(restart&&token){try{health=await request('/api/health');}catch{}}
+    updateButtons();
+  }
+}
 $('reconnect').onclick=()=>reconnect();$('save-settings').onclick=()=>reconnect(true);
+$('restart-helper').onclick=()=>reconnect(false,true);
+$('connection-setup').onclick=()=>navigate('settings');
+$('open-helper').onclick=async()=>{
+  try{const r=await chrome.runtime.sendMessage({type:'open-helper'});if(r?.error)throw new Error(r.error);}
+  catch(e){$('settings-status').textContent=e.message;}
+};
+$('helper-extension-id').textContent=extensionMode?chrome.runtime.id:'';
+$('helper-controls').hidden=!extensionMode;
 $('refresh-jobs').onclick=refreshJobs;$('job-search').oninput=renderLibrary;
 document.querySelectorAll('[data-view]').forEach(button=>{button.onclick=()=>selectView(button.dataset.view);button.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const view=e.key==='Home'?'transcript':e.key==='End'?'summary':button.dataset.view==='transcript'?'summary':'transcript';selectView(view);$(view+'-tab').focus();}};});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&currentPage==='settings')navigate(previousPage);});
@@ -295,8 +352,8 @@ let previewPreferences={};
 if(!extensionMode){try{previewPreferences=JSON.parse(localStorage.getItem('readerPreferences')||'{}')||{};}catch{/* Recover a malformed local preference without losing access to saved work. */}}
 const stored=extensionMode?await chrome.storage.local.get(['readerToken','readerPreferences']):{readerToken:sessionStorage.getItem('readerToken')||'',readerPreferences:previewPreferences};
 token=stored.readerToken||'';$('token').value=token;applyPreferences(stored.readerPreferences);selectView('transcript');setConnection(false);updateButtons();
-if(token){try{await connect();}catch(e){fail(e);}}
-else{$('manual-connection').open=true;navigate('settings');}
+try{if(extensionMode||token)await connect();else{$('manual-connection').open=true;navigate('settings');}}
+catch(e){connectionError=e.message;$('settings-status').textContent=e.message;setConnection(false);updateButtons();}
 if(extensionMode){await readCurrent();setInterval(watchCurrent,1000);}
 else{$('empty-read').textContent='读取本机测试样本';$('read').textContent='读取测试样本';status('预览使用已保存的测试样本。识别抖音或 B 站页面请使用扩展。');}
-setInterval(refreshJobs,10000);setInterval(updateProgress,1000);
+setInterval(refreshJobs,10000);if(extensionMode)setInterval(automaticReconnect,15000);setInterval(updateProgress,1000);

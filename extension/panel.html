@@ -4,9 +4,16 @@
 <body>
 <header class="app-header"><div class="brand"><span class="brand-mark" aria-hidden="true">文</span><h1>视频文字稿</h1></div><button id="connection" class="connection" aria-label="查看本机连接状态"><span class="connection-dot" aria-hidden="true"></span><span id="connection-label">未连接</span></button><button id="settings-toggle" class="icon-button" aria-label="打开设置" title="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M9 4v6m6 4v6"/></svg></button></header>
 <nav class="page-nav" aria-label="主导航"><button id="current-nav" class="page-tab selected" aria-current="page">当前视频</button><button id="library-nav" class="page-tab">资料库 <span id="job-count"></span></button></nav>
+<aside id="connection-notice" class="connection-notice" role="status"><span id="connection-notice-text">正在连接本机助手…</span><button id="connection-setup" class="text-button">连接设置</button></aside>
 <section id="settings" class="settings-page" hidden aria-labelledby="settings-heading">
   <div class="section-heading"><h2 id="settings-heading">设置</h2><button id="close-settings" class="text-button">完成</button></div>
-  <section class="setting-group"><h3>本机连接</h3><p id="connection-help" class="muted">首次使用，运行“启动文字稿.command”后连接。连接成功会自动记住。</p><button id="reconnect" class="secondary">重新连接</button><details id="manual-connection"><summary>手动连接</summary><label for="token">本机连接码</label><input id="token" type="password" autocomplete="off" placeholder="粘贴启动程序复制的连接码"><button id="save-settings">保存并连接</button><p class="muted">用于连接这台电脑，不是视频平台账号授权。只需设置一次。</p></details><p id="settings-status" role="status" class="muted"></p></section>
+  <section class="setting-group"><h3>本机助手</h3>
+    <p id="connection-help" class="muted">打开“视频文字稿助手.app”完成首次安装。以后打开侧栏，服务会自动启动并连接。</p>
+    <div class="config-actions"><button id="reconnect">连接本机助手</button><span id="helper-controls"><button id="open-helper" class="secondary">打开助手</button><button id="restart-helper" class="text-button">重启服务</button></span></div>
+    <p id="settings-status" role="status" class="muted"></p>
+    <details class="helper-install"><summary>首次安装 / 连接帮助</summary><ol><li>将“视频文字稿助手.app”放入“应用程序”，打开一次。</li><li>助手自动识别此扩展并完成配置。</li><li>回到这里，点击“连接本机助手”。</li></ol><p class="muted">如果助手没有识别到扩展，可在助手窗口填入此 ID：</p><code id="helper-extension-id"></code><p class="muted">助手负责连接；语音识别仍需本机安装 BaoCut。助手窗口无需保持打开。</p></details>
+    <details id="manual-connection"><summary>高级：手动连接旧服务</summary><label for="token">本机连接码</label><input id="token" type="password" autocomplete="off" placeholder="粘贴手动服务的连接码"><button id="save-settings">保存并连接</button><p class="muted">仅用于开发或兼容旧版服务。使用本机助手无需填写。</p></details>
+  </section>
   <section class="setting-group"><h3>阅读</h3><label class="setting-row" for="font-size">文字大小<select id="font-size"><option value="14">紧凑</option><option value="16" selected>标准</option><option value="18">大字</option></select></label><label class="setting-row" for="theme">外观<select id="theme"><option value="dark">深色</option><option value="light">浅色</option></select></label></section>
   <section class="setting-group" id="summary-settings"><h3>全文总结</h3><p id="model-settings" class="muted">未配置总结模型。语音转文字可以独立使用。</p>
     <form id="summary-config-form" autocomplete="off">

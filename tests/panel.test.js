@@ -14,8 +14,8 @@ async function panel(settings={}){
   const elements=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],element()]));
   elements['summary-config-form'].elements=Object.values(elements);
   const document={getElementById:id=>elements[id],querySelector:()=>element(),querySelectorAll:()=>[],createElement:()=>element(),createTextNode:text=>({textContent:text}),addEventListener(){},documentElement:{style:{setProperty(){}},dataset:{}}};
-  let current=A,resolveExtract=null;const calls=[],jobs={},timers=[];
-  const chrome={runtime:{id:'fixture',sendMessage:async()=>{throw Error('Unexpected ASR')}},tabs:{query:async()=>[{id:1,url:'https://www.douyin.com/?recommend=1'}]},storage:{local:{get:async()=>({readerToken:'fixture-token'}),set:async()=>{}}},scripting:{executeScript:async()=>resolveExtract?await resolveExtract():[{result:current}]}};
+  let current=A,resolveExtract=null;const calls=[],jobs={},timers=[],nativeCalls=[];
+  const chrome={runtime:{id:'fixture',sendMessage:async message=>{nativeCalls.push(message);if(settings.native)return settings.native(message,elements);throw Error('Unexpected ASR')}},tabs:{query:async()=>[{id:1,url:'https://www.douyin.com/?recommend=1'}]},storage:{local:{get:async()=>({readerToken:settings.noToken?'':'fixture-token'}),set:async()=>{}}},scripting:{executeScript:async()=>resolveExtract?await resolveExtract():[{result:current}]}};
   let intercept=null;
   const fetch=async(url,options)=>{
     const path=new URL(url).pathname;calls.push({path,method:options.method,body:options.body});
@@ -25,9 +25,9 @@ async function panel(settings={}){
   };
   elements['export-content'].value='transcript';elements['export-format'].value='md';
   const args={...reader,...platforms,extractDouyinVideo:()=>{},document,chrome,location:{origin:'http://fixture'},window:{scrollY:0,scrollTo(){}},fetch,setInterval:()=>{},setTimeout:f=>{timers.push(f);return timers.length},clearTimeout:()=>{},AbortSignal,console};
-  const run=new (Object.getPrototypeOf(async function(){}).constructor)(...Object.keys(args),source+'\nreturn {watchCurrent,readCurrent,navigate,session};');
+  const run=new (Object.getPrototypeOf(async function(){}).constructor)(...Object.keys(args),source+'\nreturn {watchCurrent,readCurrent,navigate,session,connect,automaticReconnect};');
   const api=await run(...Object.values(args));
-  return {api,e:elements,calls,jobs,timers,setVideo:v=>current=v,deferExtract:f=>resolveExtract=f,intercept:f=>intercept=f,settle:async()=>{for(let i=0;i<15;i++)await Promise.resolve()}};
+  return {api,e:elements,calls,jobs,timers,nativeCalls,setVideo:v=>current=v,deferExtract:f=>resolveExtract=f,intercept:f=>intercept=f,settle:async()=>{for(let i=0;i<15;i++)await Promise.resolve()}};
 }
 
 test('切换自动更新标题并恢复已有全文，整个过程只读取，不启动转写或总结',async()=>{
@@ -118,4 +118,27 @@ test('B 站分 P 切换跟随不同 CID 并恢复各自历史全文',async()=>{
  p.jobs[one.id]={...one,state:'done',transcript:'第一 P 的全文'};p.jobs[two.id]={...two,state:'done',transcript:'第二 P 的独立全文'};
  p.setVideo(one);await p.api.watchCurrent();await p.settle();assert.equal(p.e.title.textContent,one.title);assert.match(p.e.meta.textContent,/B 站 · P1/);
  p.setVideo(two);await p.api.watchCurrent();await p.settle();assert.equal(p.e.title.textContent,two.title);assert.match(p.e.meta.textContent,/B 站 · P2/);assert.equal(p.calls.some(c=>c.method==='POST'),false);
+});
+
+test('首次打开没有连接码时自动唤起助手，展示启动状态，成功后可以生成但不自动转写',async()=>{
+ const p=await panel({noToken:true,native:async(message,e)=>{
+  assert.equal(message.type,'connect-helper');assert.equal(e['connection-label'].textContent,'正在启动…');assert.equal(e.reconnect.disabled,true);
+  return {ok:true,token:'native-fixture-token'};
+ }});
+ assert.equal(p.nativeCalls.length,1);assert.equal(p.e['connection-notice'].hidden,true);
+ assert.equal(p.e['connection-label'].textContent,'本机已连接');assert.equal(p.e.transcribe.disabled,false);
+ assert.equal(p.calls.some(c=>c.method==='POST'),false);
+});
+test('助手未安装时保留明确安装入口，不要求用户寻找启动脚本',async()=>{
+ const p=await panel({noToken:true,native:async()=>({error:'请先打开视频文字稿助手，完成一次安装配置。'})});
+ assert.equal(p.e['connection-notice'].hidden,false);assert.match(p.e['connection-notice-text'].textContent,/助手/);
+ assert.equal(p.e.transcribe.disabled,true);assert.equal(p.e.reconnect.disabled,false);
+ assert.doesNotMatch(p.e['connection-help'].textContent,/command/);
+});
+test('忙碌的服务拒绝重启后，现有连接与文字稿仍可使用',async()=>{
+ const p=await panel({native:async message=>{assert.equal(message.restart,true);return {error:'仍有转写或总结任务进行中'};}});
+ p.jobs[A.id]={...A,state:'done',transcript:'已经保存的完整原稿'};await p.api.readCurrent();
+ await p.e['restart-helper'].onclick();
+ assert.match(p.e['settings-status'].textContent,/任务/);assert.equal(p.e['connection-label'].textContent,'本机已连接');
+ assert.equal(p.e['read-stats'].textContent,'9 字符');assert.equal(p.calls.some(c=>c.method==='POST'),false);
 });

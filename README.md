@@ -1,30 +1,30 @@
 # 视频文字稿 · 抖音与哔哩哔哩 Chrome 扩展
 
-在电脑 Chrome 浏览抖音或哔哩哔哩时，侧栏自动跟随当前视频，在本机生成文字稿，并使用已配置的模型自动生成详细总结。当前版本 **0.6.0**。支持 B 站普通 BV 视频与分 P，文字稿和 AI 总结可分别或合并导出 Markdown / TXT。原有连接码、模型配置和资料库继续保留。
+在电脑 Chrome 浏览抖音或哔哩哔哩时，侧栏自动跟随当前视频，在本机生成文字稿，并使用已配置的模型自动生成详细总结。当前版本 **0.7.0**。支持 B 站普通 BV 视频与分 P，文字稿和 AI 总结可分别或合并导出 Markdown / TXT。原有连接码、模型配置和资料库继续保留。
 
 ## 启动与安装
 
-项目根目录：`/Users/simon/Documents/Codex/2026-09-09/douyin-reader`。
+推荐使用 **视频文字稿助手.app**。首次安装后，打开侧栏即可自动启动本机服务、完成配对，不再寻找脚本或粘贴连接码。
 
-1. 双击本目录的 **启动文字稿.command**。服务启动后会把连接码复制到剪贴板，保留终端窗口。
-2. Chrome 地址栏打开 `chrome://extensions`，开启开发者模式，点击“加载已解压的扩展程序”。
-3. **选择本项目下的 `extension` 文件夹，不要选择项目根目录。** 所选文件夹的第一层必须有 `manifest.json`。完整安装路径：
-   `/Users/simon/Documents/Codex/2026-09-09/douyin-reader/extension`
-4. 在抖音或 B 站普通视频页面点击“视频文字稿”扩展图标，首次在设置的“手动连接”中粘贴连接码并点击“保存并连接”，再点击“完成”。已连接后会自动记住。
-5. 当前视频会自动识别，点击“生成文字稿”。完成后默认显示全文，启用模型时自动生成详细总结。阅读区上方的“导出文字稿 / AI 总结”可选择导出内容和格式；资料库可以找回历史稿件。
+1. 在 Chrome 扩展管理页加载本项目的 `extension` 文件夹。已有用户只需重新加载原扩展；新增权限为 `nativeMessaging`（与本机应用通信）。不要选择项目根目录。
+2. 将 `outputs/视频文字稿助手.app` 放入“应用程序”并打开，点击“完成安装并连接”。助手会自动识别已安装的扩展，并比对随包提供的完整扩展文件，避免仅凭名称配对。
+3. 旧用户首次配置会复制旧资料库到 `~/Library/Application Support/VideoTranscript/data`，逐文件校验 SHA-256，保留原目录。迁移前需结束旧脚本启动的服务；有正在进行的任务时先等待完成。
+4. 回到抖音或 B 站视频，打开“视频文字稿”侧栏。显示“正在启动…”后自动连接，切换视频仍自动更新内容；点击“生成文字稿”才开始转录，完成后按现有配置自动总结。
 
-也可以直接启动：
+这台电脑已安装 `/Applications/视频文字稿助手.app` 并完成迁移。81 个文件、154,081,246 字节全部一致，18 条任务记录及 API 配置保留。
 
-```sh
-cd /Users/simon/Documents/Codex/2026-09-09/douyin-reader
-python3 server.py --copy-token
-```
+当前助手安装包为 Apple Silicon / macOS 26 及以上构建，自带 Python 和 HTTPS 证书；仍依赖已经安装的 BaoCut、语音模型，视频音轨回退需要 ffmpeg。当前这台 Mac 已具备这些依赖。未包含转录模型或任何用户数据、连接码、API Key。
 
-本次使用 macOS、Python 3、BaoCut 0.5.1，本机已经安装 Qwen3-ASR-0.6B 和说话人识别模型。无独立音轨的回退需要 `ffmpeg`，本机已具备。无需下载后手动上传，不需要云端识别额度。
+- 助手无需开机常驻窗口；Chrome 按需唤起原生通信进程，再启动独立服务。连接进程退出、侧栏关闭后服务继续工作。空闲时不会为了连接而加载识别模型；服务启动后保留在后台，直到停用、注销或关机。
+- 插件设置可连接、打开助手、重启服务；助手可查看运行状态、日志、资料目录和停用连接。忙碌时拒绝重启或停用，防止中断转写/总结。
+- 若扩展未被识别，在助手填写侧栏“设置 → 首次安装 / 连接帮助”显示的扩展 ID。只允许明确登记的扩展连接，网站内容脚本不能获得连接码。
+- 助手更新或移动位置后，重新打开它并点击“完成安装并连接”即可更新登记。卸载时先点击“停用并卸载连接”，再将应用移到废纸篓；稿件、模型配置和日志保留。
 
-交付安装包位于 `outputs/douyin-reader-extension-0.6.0.zip`，只包含扩展文件。解压后选择含 `manifest.json` 的文件夹即可。本机服务仍需在本项目运行。
+交付：`outputs/视频文字稿助手-0.7.0-macOS-arm64.zip`、`outputs/douyin-reader-extension-0.7.0.zip`。扩展包只包含 10 个允许加载的文件，不含服务端或 Python 缓存。
 
-从旧版更新：在 Chrome 扩展管理页对原来的“抖音文字稿”点击“重新加载”，名称会变为“视频文字稿”。新增的站点权限仅为 `www.bilibili.com`；若 Chrome 提示批准站点访问，请允许 B 站访问。若本机服务未由本轮开发进程更新，还需停止旧服务后重新运行“启动文字稿.command”。连接码、API Key 与已完成任务会保留，不必重新安装或填写。
+### 开发模式 / 旧版手动连接
+
+`启动文字稿.command` 和 `python3 server.py --copy-token` 继续可用，使用项目下的旧 `data/`。插件在“高级：手动连接旧服务”输入对应连接码即可。日常使用助手时不要同时运行旧脚本，二者使用同一个本机端口，但迁移后的资料库各自独立。
 
 如果 Chrome 报 `__pycache__` 文件名不可用，说明选中了项目根目录，请改选 `extension`。
 
@@ -100,6 +100,29 @@ Ark 的 Chat Completions 调用与模型 ID 用法见[火山引擎官方 SDK](ht
 npm test
 ```
 
-86 项自动测试，覆盖视频归属、预加载排除、段落与全文保留、任务恢复和去重、真实本机 HTTP 总结契约、鉴权、错误响应、媒体回退，以及简短标题、阅读正文、实际阶段和错误说明。新增实际侧栏脚本的自动跟随场景、配置保存与清除、密钥防泄漏、测试连接和排队时配置快照验证。0.3.0 已在用户重载后的真实 Chrome 侧栏验证自动连接、恢复全文与完整复制；设计和后续技术方案见 `设计与技术说明.md`，交付副本为 `outputs/产品与技术方案.md`。
+106 项自动测试（54 项 Node、52 项 Python），覆盖视频归属、预加载排除、段落与全文保留、任务恢复和去重、真实本机 HTTP 总结契约、鉴权、错误响应、媒体回退，以及简短标题、阅读正文、实际阶段和错误说明。新增实际侧栏脚本的自动跟随场景、配置保存与清除、密钥防泄漏、测试连接和排队时配置快照验证。0.3.0 已在用户重载后的真实 Chrome 侧栏验证自动连接、恢复全文与完整复制；设计和后续技术方案见 `设计与技术说明.md`，交付副本为 `outputs/产品与技术方案.md`。
 
 浏览器实现参考 Chrome 官方 [Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel) 与 [跨域请求说明](https://developer.chrome.com/docs/extensions/develop/concepts/network-requests)。
+
+## 助手实现与构建
+
+- `helper.py`：Chrome Native Messaging 的单条 JSON 长度帧协议、来源校验、安装登记、资料迁移、文件锁、后台服务的启动/重启/停用。只接受 `ensure`、`status`、`restart`、`open-app`，不接受任意命令或路径。管理 CLI 不返回连接码；仅受信的原生通道配对返回连接码。
+- `native/HelperApp.swift`：AppKit 设置窗口。应用本身不持有转录任务；独立服务持有任务与磁盘数据。
+- `extension/connection.js`：原生通信与并发连接去重。后台仅响应自己的侧栏请求，不转发网页内容脚本请求。自动恢复只重试连接，不重发转录或总结 POST。
+- `server.py`：继续监听 `127.0.0.1:8765` 并验证连接码。助手模式读取固定数据目录；停止接口只对助手模式开放并在锁内检查队列与工作线程，忙碌返回 409。
+- `build_helper.py`：在隔离构建环境中使用固定版本 PyInstaller，封装独立 Python、依赖和证书；原生 AppKit 外壳与引擎各自组成应用包，进行本地 ad-hoc 代码签名和完整性验证。当前包适用于本机测试；公开分发前需正式 Developer ID 签名与公证。
+
+构建与验证：
+
+```sh
+npm test
+python3 -B build_release.py
+python3 -B build_helper.py
+python3 -B native/check_packaged_helper.py
+```
+
+打包测试在隔离临时目录和临时端口运行，检查无 PATH 中的 Python 仍能工作、原生消息格式、通信进程退出后服务继续、重启保留连接码、停用保留数据。既有资料库不参与这些测试。
+
+参考：[Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)、[Apple 应用包结构](https://developer.apple.com/documentation/bundleresources/placing-content-in-a-bundle)、[PyInstaller 构建说明](https://www.pyinstaller.org/en/stable/usage.html)。
+
+2026-09-18 真实 Chrome 验收：用户重载后，停止助手服务，再打开侧栏，Chrome Native Messaging 自动启动新服务并显示“本机已连接”；插件内重启产生新服务进程并恢复连接；“打开助手”可直接显示 AppKit 窗口，关闭窗口后服务继续；18 条历史任务与默认 Ark 模型配置正常。未新增转录或总结任务。

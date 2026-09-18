@@ -1,4 +1,5 @@
 import {platformForUrl, validVideoId, extractorFor} from './platforms.js';
+import {ensureLocalService, callNative, trustedPanel} from './connection.js';
 
 const pending = new Map();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -76,7 +77,16 @@ export function startTranscription(api, input, fetcher = globalThis.fetch, timin
 if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
   chrome.sidePanel.setPanelBehavior({openPanelOnActionClick: true}).catch(console.error);
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message?.type !== 'start-transcription' || sender.id !== chrome.runtime.id) return false;
+    if (!trustedPanel(chrome, sender)) return false;
+    if (message?.type === 'connect-helper') {
+      ensureLocalService(chrome, {restart: message.restart === true}).then(result => sendResponse(result), error => sendResponse({error: error.message}));
+      return true;
+    }
+    if (message?.type === 'open-helper') {
+      callNative(chrome, 'open-app').then(result => sendResponse(result), error => sendResponse({error: error.message}));
+      return true;
+    }
+    if (message?.type !== 'start-transcription') return false;
     startTranscription(chrome, message).then(job => sendResponse({job}), error => sendResponse({error: error.message}));
     return true;
   });

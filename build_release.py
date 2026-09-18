@@ -10,7 +10,7 @@ source = ROOT / 'extension'
 out = ROOT / 'outputs'
 out.mkdir(exist_ok=True)
 version = json.loads((source / 'manifest.json').read_text())['version']
-names = ['manifest.json', 'background.js', 'extract.js', 'bilibili.js', 'platforms.js', 'reader.js', 'panel.html', 'panel.js', 'panel.css']
+names = ['manifest.json', 'background.js', 'connection.js', 'extract.js', 'bilibili.js', 'platforms.js', 'reader.js', 'panel.html', 'panel.js', 'panel.css']
 directory = out / f'Chrome扩展-{version}'
 directory.mkdir(exist_ok=True)
 # This is a generated snapshot with an explicit allowlist, not a project copy.

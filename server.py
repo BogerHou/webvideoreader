@@ -9,6 +9,7 @@ from __future__ import annotations
 import concurrent.futures
 import hmac
 import hashlib
+import functools
 import shutil
 import argparse
 import json
@@ -16,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import subprocess
 import threading
 import time
@@ -25,7 +27,11 @@ import urllib.request
 import urllib.error
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / 'data'
+DATA = Path(os.environ.get('READER_DATA_DIR', str(ROOT / 'data'))).expanduser().resolve()
+VERSION = '0.7.0'
+MANAGED = False
+STOPPING = threading.Event()
+ACTIVE_WORKERS = 0
 BAOCUT = os.environ.get('READER_BAOCUT', '/Applications/BaoCut.app/Contents/MacOS/baocut-cli')
 ORIGIN = 'http://127.0.0.1:8765'
 LOCAL_ORIGINS = {ORIGIN, 'http://localhost:8765'}
@@ -37,6 +43,25 @@ CONFIG_LOCK = threading.RLock()
 POOL = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 SUMMARY_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 TOKEN = ''
+
+
+def tracked_work(fn):
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        global ACTIVE_WORKERS
+        with LOCK:
+            ACTIVE_WORKERS += 1
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            with LOCK:
+                ACTIVE_WORKERS -= 1
+    return wrapped
+
+
+def active_tasks():
+    # Caller holds LOCK. Workers cover the transition from ASR to auto-summary.
+    return sum(j.get('state') in ('queued', 'running') or j.get('summaryState') in ('queued', 'running') for j in JOBS.values())
 
 
 def valid_video_id(value) -> bool:
@@ -170,6 +195,7 @@ def recognized_text(transcript: str) -> str:
     return re.sub(r'[\W_]+', '', body)
 
 
+@tracked_work
 def process(video: dict):
     id = video['id']
     start = time.monotonic()
@@ -223,6 +249,8 @@ def process(video: dict):
 def submit(video: dict) -> dict:
     clean = validate_video(video)
     with LOCK:
+        if STOPPING.is_set():
+            raise ValueError('本机服务正在重启，请稍后重试。')
         old = JOBS.get(clean['id'])
         if old and old['state'] != 'error':
             return old.copy()
@@ -424,6 +452,7 @@ def summarize(id: str, config=None) -> dict:
             'summaryInputSha256': hashlib.sha256(text.encode()).hexdigest(), 'summaryCreatedAt': time.time(), 'summaryStyle': 'detailed-v1'}
 
 
+@tracked_work
 def process_summary(id: str, config=None):
     start = time.monotonic()
     try:
@@ -441,6 +470,8 @@ def submit_summary(id: str, revision=None, *, automatic=False) -> dict:
     if revision is not None and revision != config.get('revision'):
         raise ValueError('总结配置已改变，请重新连接本机服务，核对目标模型后重试。')
     with LOCK:
+        if STOPPING.is_set():
+            raise ValueError('本机服务正在重启，请稍后重试。')
         job = JOBS.get(id)
         if not job or job.get('state') != 'done':
             raise ValueError('请先生成完整文字稿。')
@@ -541,7 +572,13 @@ class Handler(BaseHTTPRequestHandler):
                 summary = {'summaryConfigured': True, 'summaryHost': urlparse(config['apiUrl']).hostname, 'summaryModel': config['model'], 'summaryRevision': config.get('revision')}
             except ValueError as exc:
                 summary = {'summaryConfigured': False, 'summaryMessage': str(exc)}
-            self.send_json(200, {'ok': True, 'ffmpegAvailable': bool(shutil.which('ffmpeg')), 'summaryConfigSupported': True, 'automaticSummarySupported': True, **summary})
+            with LOCK:
+                tasks = active_tasks()
+                busy = bool(tasks or ACTIVE_WORKERS)
+            self.send_json(200, {'ok': True, 'service': 'video-transcript', 'version': VERSION, 'managed': MANAGED,
+                'pid': os.getpid(), 'activeTasks': tasks, 'busy': busy, 'stopping': STOPPING.is_set(),
+                'transcriptionAvailable': Path(BAOCUT).is_file(),
+                'ffmpegAvailable': bool(shutil.which('ffmpeg')), 'summaryConfigSupported': True, 'automaticSummarySupported': True, **summary})
         elif self.path == '/api/summary-config':
             self.send_json(200, public_summary_config())
         elif self.path == '/api/jobs':
@@ -569,7 +606,20 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError('请求必须为 JSON 对象。')
-            if self.path == '/api/jobs':
+            if self.path == '/api/service/stop':
+                if not MANAGED:
+                    self.send_json(409, {'error': '这是手动启动的服务，请在原窗口关闭。'})
+                    return
+                with LOCK:
+                    busy = bool(active_tasks() or ACTIVE_WORKERS)
+                    if not busy:
+                        STOPPING.set()
+                if busy:
+                    self.send_json(409, {'error': '仍有转写或总结任务进行中，请完成后再重启。'})
+                    return
+                self.send_json(200, {'ok': True})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+            elif self.path == '/api/jobs':
                 self.send_json(202, submit(data.get('video')))
             elif self.path == '/api/summarize':
                 self.send_json(202, submit_summary(str(data.get('id', '')), data.get('configRevision'), automatic=data.get('automatic') is True))
@@ -587,7 +637,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def initialize():
     global TOKEN
-    DATA.mkdir(exist_ok=True, mode=0o700)
+    DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
     DATA.chmod(0o700)
     token_file = DATA/'token.txt'
     if not token_file.exists():
@@ -616,13 +666,19 @@ def initialize():
             continue
 
 
-if __name__ == '__main__':
+def main(argv=None):
+    global MANAGED, ORIGIN, LOCAL_ORIGINS
     parser = argparse.ArgumentParser(description='抖音文字稿本机服务')
     parser.add_argument('--copy-token', action='store_true', help='复制连接码到剪贴板，便于首次设置')
-    args = parser.parse_args()
+    parser.add_argument('--managed', action='store_true')
+    parser.add_argument('--port', type=int, default=8765)
+    args = parser.parse_args(argv)
+    MANAGED = args.managed
+    ORIGIN = f'http://127.0.0.1:{args.port}'
+    LOCAL_ORIGINS = {ORIGIN, f'http://localhost:{args.port}'}
     # Bind before loading/repairing job files: a second launch must not mark live jobs interrupted.
     try:
-        httpd = ThreadingHTTPServer(('127.0.0.1', 8765), Handler)
+        httpd = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     except OSError:
         print('8765 端口已被占用。若文字稿服务已运行，保留原窗口即可。')
         if args.copy_token and (DATA/'token.txt').exists() and shutil.which('pbcopy'):
@@ -630,6 +686,11 @@ if __name__ == '__main__':
             print('已有连接码已复制，可以在扩展中粘贴。')
         raise SystemExit(1)
     initialize()
+    def stop_on_signal(signum, frame):
+        STOPPING.set()
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, stop_on_signal)
+    signal.signal(signal.SIGINT, stop_on_signal)
     if args.copy_token and shutil.which('pbcopy'):
         subprocess.run(['pbcopy'], input=TOKEN, text=True, check=True)
         print('连接码已复制，请在扩展首次设置中粘贴。', flush=True)
@@ -643,3 +704,7 @@ if __name__ == '__main__':
         httpd.server_close()
         POOL.shutdown(wait=True)
         SUMMARY_POOL.shutdown(wait=True)
+
+
+if __name__ == '__main__':
+    main()

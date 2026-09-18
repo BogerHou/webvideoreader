@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "视频文字稿",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "minimum_chrome_version": "116",
   "description": "自动跟随抖音与哔哩哔哩视频，在本机生成文字稿和 AI 全文总结，支持导出。",
   "permissions": [
     "activeTab",
     "scripting",
     "sidePanel",
-    "storage"
+    "storage",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "https://www.douyin.com/*",

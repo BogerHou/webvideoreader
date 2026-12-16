@@ -1,9 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "视频文字稿",
+  "name": "影读",
   "version": "0.8.0",
   "minimum_chrome_version": "116",
-  "description": "自动跟随抖音、B 站与 YouTube 视频，字幕优先、本机 MLX 流式转写与 AI 总结。",
+  "description": "影读 · 自动跟随抖音、B 站与 YouTube 视频，字幕优先、本机 MLX 流式转写、AI 总结与 Obsidian 同步。",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
   "permissions": [
     "activeTab",
     "scripting",
@@ -18,7 +24,13 @@
     "http://127.0.0.1:8765/*"
   ],
   "action": {
-    "default_title": "打开视频文字稿"
+    "default_title": "打开影读",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
   },
   "background": {
     "service_worker": "background.js",

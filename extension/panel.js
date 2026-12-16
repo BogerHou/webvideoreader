@@ -146,7 +146,10 @@ function navigate(page) {
   }
   window.scrollTo(0, scrollPositions[page]);
   if (page === 'library') refreshJobs();
-  if (page === 'settings' && !configDirty && !configBusy) loadSummarySettings();
+  if (page === 'settings') {
+    if (!configDirty && !configBusy) loadSummarySettings();
+    loadObsidianVaults();
+  }
   if (page === 'current') {
     if (!readingSaved) watchCurrent();
     if (readingSaved) maybeAutoSummary();
@@ -211,6 +214,7 @@ function updateButtons() {
   $('copy').disabled = !transcript;
   if ($('copy-for-ai-top')) $('copy-for-ai-top').disabled = !transcript;
   if ($('copy-for-ai')) $('copy-for-ai').disabled = !transcript;
+  if ($('sync-obsidian')) $('sync-obsidian').disabled = !transcript || !connected;
   updateExport();
   $('reading-tools').hidden = !transcript;
   $('read-stats').textContent = transcript ? `${transcriptCharCount.toLocaleString('zh-CN')} 字符` : '';
@@ -1105,6 +1109,29 @@ async function copyForFreeAi() {
 if ($('copy-for-ai')) $('copy-for-ai').onclick = copyForFreeAi;
 if ($('copy-for-ai-top')) $('copy-for-ai-top').onclick = copyForFreeAi;
 
+if ($('sync-obsidian')) {
+  $('sync-obsidian').onclick = async () => {
+    const v = session.current;
+    if (!v || !transcript) return;
+    const btn = $('sync-obsidian');
+    btn.disabled = true;
+    try {
+      const res = await request('/api/jobs/' + encodeURIComponent(v.id) + '/export-obsidian', {});
+      status(`已保存到 Obsidian：${res.filename}`);
+    } catch (e) {
+      if (/尚未设置导出文件夹/.test(e.message || '')) {
+        navigate('settings');
+        $('export-dir')?.scrollIntoView({block: 'center'});
+        configStatus('请先选择 Obsidian 或本地导出文件夹，再点击保存配置。', true);
+      } else {
+        status(e.message, true);
+      }
+    } finally {
+      btn.disabled = !transcript || !connected;
+    }
+  };
+}
+
 $('export-content').onchange = () => {
   exportChoiceTouched = true;
   updateExport();
@@ -1236,6 +1263,44 @@ function fillSummarySettings(c) {
   if ($('export-dir')) $('export-dir').value = c.exportDir || '';
 }
 
+async function loadObsidianVaults() {
+  const container = $('obsidian-vaults');
+  if (!token || !container) return;
+  try {
+    const res = await request('/api/obsidian-vaults');
+    const vaults = Array.isArray(res?.vaults) ? res.vaults : [];
+    container.replaceChildren();
+    if (!vaults.length) {
+      container.hidden = true;
+      return;
+    }
+    container.hidden = false;
+    for (const v of vaults) {
+      const options = v.suggestedDir && v.suggestedDir !== v.path
+        ? [
+            {label: `Obsidian · ${v.name}/Clippings`, dir: v.suggestedDir},
+            {label: `Obsidian · ${v.name}`, dir: v.path},
+          ]
+        : [{label: `Obsidian · ${v.name}`, dir: v.path}];
+      for (const opt of options) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'vault-pill';
+        pill.textContent = opt.label;
+        pill.title = opt.dir;
+        pill.onclick = () => {
+          $('export-dir').value = opt.dir;
+          configDirty = true;
+          configStatus('已填入 Obsidian 目录，请点击“保存配置”生效。');
+        };
+        container.append(pill);
+      }
+    }
+  } catch {
+    container.hidden = true;
+  }
+}
+
 async function loadSummarySettings() {
   if (!token) return;
   try {
@@ -1244,6 +1309,30 @@ async function loadSummarySettings() {
   } catch (e) {
     configStatus(e.code === 404 ? '请重新启动本机服务，以使用模型配置功能。' : e.message, true);
   }
+}
+
+if ($('pick-export-dir')) {
+  $('pick-export-dir').onclick = async () => {
+    if (!token || configBusy) return;
+    $('pick-export-dir').disabled = true;
+    configStatus('正在打开系统文件夹选择器…');
+    try {
+      const res = await request('/api/pick-folder', {}, 125000);
+      if (res?.ok && res.path) {
+        $('export-dir').value = res.path;
+        configDirty = true;
+        configStatus('已选择文件夹，请点击“保存配置”生效。');
+      } else if (res?.cancelled) {
+        configStatus(configDirty ? '有未保存的更改' : '');
+      } else {
+        configStatus(res?.error || '未能选择文件夹。', true);
+      }
+    } catch (e) {
+      configStatus(e.message, true);
+    } finally {
+      $('pick-export-dir').disabled = false;
+    }
+  };
 }
 
 function draftSummarySettings() {

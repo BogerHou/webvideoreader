@@ -38,7 +38,8 @@ PORT = int(os.environ.get('READER_HELPER_PORT', '8765'))
 BASE = f'http://127.0.0.1:{PORT}'
 ID_PATTERN = re.compile(r'[a-p]{32}')
 EXTENSION_FILES = ('manifest.json', 'background.js', 'connection.js', 'extract.js', 'bilibili.js',
-                   'youtube.js', 'platforms.js', 'reader.js', 'panel.html', 'panel.js', 'panel.css')
+                   'youtube.js', 'platforms.js', 'reader.js', 'panel.html', 'panel.js', 'panel.css',
+                   'icons/icon-16.png', 'icons/icon-32.png', 'icons/icon-48.png', 'icons/icon-128.png')
 
 
 class HelperError(Exception):
@@ -108,7 +109,7 @@ def discover_extensions():
                         manifest = loaded
                 side_panel = manifest.get('side_panel')
                 background = manifest.get('background')
-                if (manifest.get('name') in ('视频文字稿', '抖音文字稿')
+                if (manifest.get('name') in ('影读', '视频文字稿', '抖音文字稿')
                         and isinstance(side_panel, dict) and side_panel.get('default_path') == 'panel.html'
                         and isinstance(background, dict) and background.get('service_worker') == 'background.js'
                         and path and path.is_absolute() and trusted_extension(path)):

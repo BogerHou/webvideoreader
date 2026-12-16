@@ -3,14 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>视频文字稿</title>
+  <title>影读</title>
   <link rel="stylesheet" href="panel.css">
 </head>
 <body>
   <header class="app-header">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true">文</span>
-      <h1>视频文字稿</h1>
+      <img class="brand-icon" src="icons/icon-32.png" width="24" height="24" alt="" aria-hidden="true">
+      <div class="brand-title">
+        <h1>影读</h1>
+        <span class="brand-sub">ClipRead</span>
+      </div>
     </div>
     <button id="connection" class="connection" aria-label="查看本机连接状态">
       <span class="connection-dot" aria-hidden="true"></span>
@@ -24,24 +27,26 @@
   </header>
 
   <nav class="page-nav" aria-label="主导航">
-    <button id="current-nav" class="page-tab selected" aria-current="page">当前视频</button>
-    <button id="library-nav" class="page-tab">资料库 <span id="job-count"></span></button>
+    <div class="segmented-nav">
+      <button id="current-nav" class="page-tab selected" aria-current="page">当前视频</button>
+      <button id="library-nav" class="page-tab">资料库 <span id="job-count"></span></button>
+    </div>
   </nav>
 
   <aside id="connection-notice" class="connection-notice" role="status">
-    <span id="connection-notice-text">正在连接本机助手…</span>
+    <span id="connection-notice-text">正在连接本机服务…</span>
     <button id="connection-setup" class="text-button">连接设置</button>
   </aside>
 
   <section id="settings" class="settings-page" hidden aria-labelledby="settings-heading">
     <div class="section-heading">
       <h2 id="settings-heading">设置</h2>
-      <button id="close-settings" class="text-button">完成</button>
+      <button id="close-settings" class="secondary compact-btn">完成</button>
     </div>
 
-    <section class="setting-group">
-      <h3>本机服务（后台自启）</h3>
-      <p id="connection-help" class="muted">本机服务已在后台自动运行时，侧栏会自动完成配对连接，无需粘贴连接码。</p>
+    <section class="setting-card">
+      <h3>本机服务与连接</h3>
+      <p id="connection-help" class="muted">本机服务在后台自动运行时，侧栏会自动完成配对连接，无需粘贴连接码。</p>
       <div class="config-actions">
         <button id="reconnect">重新连接</button>
         <span id="helper-controls">
@@ -68,8 +73,8 @@
       </details>
     </section>
 
-    <section class="setting-group">
-      <h3>阅读</h3>
+    <section class="setting-card">
+      <h3>阅读外观</h3>
       <label class="setting-row" for="font-size">
         文字大小
         <select id="font-size">
@@ -79,17 +84,17 @@
         </select>
       </label>
       <label class="setting-row" for="theme">
-        外观
+        主题模式
         <select id="theme">
-          <option value="dark">深色</option>
-          <option value="light">浅色</option>
+          <option value="dark">曜石深色</option>
+          <option value="light">纸感浅色</option>
         </select>
       </label>
     </section>
 
-    <section class="setting-group" id="summary-settings">
-      <h3>全文总结与自动落盘</h3>
-      <p id="model-settings" class="muted">未配置总结模型。语音转文字与字幕提取可免费独立使用，也可一键复制给免费网页 AI。</p>
+    <section class="setting-card" id="summary-settings">
+      <h3>AI 总结与 Obsidian 导出</h3>
+      <p id="model-settings" class="muted">未配置总结模型。字幕提取与本机转写免费可用，也可一键复制给免费网页 AI。</p>
       <form id="summary-config-form" autocomplete="off">
         <label class="setting-row toggle-row" for="summary-enabled">
           自动生成详细总结
@@ -122,11 +127,17 @@
           超 4.5 万字自动分段汇总
           <input id="summary-chunked" type="checkbox">
         </label>
-        <label class="field" for="export-dir">
-          自动导出文件夹（可选，如 Obsidian 目录）
-          <input id="export-dir" type="text" placeholder="/Users/你的名字/Documents/Obsidian/VideoNotes" spellcheck="false" aria-describedby="export-dir-help">
-          <span id="export-dir-help" class="field-help">填写已存在的本机文件夹路径后，每次文字稿或总结完成会自动写入 Markdown 文件。</span>
-        </label>
+
+        <div class="field">
+          <label for="export-dir">Obsidian / 本地自动导出文件夹</label>
+          <div id="obsidian-vaults" class="vault-pills" hidden></div>
+          <div class="folder-picker-row">
+            <input id="export-dir" type="text" placeholder="点击右侧选择文件夹，或点击上方 Obsidian 库" spellcheck="false" aria-describedby="export-dir-help">
+            <button id="pick-export-dir" type="button" class="secondary compact-btn">选择文件夹…</button>
+          </div>
+          <span id="export-dir-help" class="field-help">选定目录后，每次文字稿或总结完成会自动写入带 YAML 属性的 Obsidian Markdown 笔记。</span>
+        </div>
+
         <div class="config-actions">
           <button id="save-summary" type="submit">保存配置</button>
           <button id="test-summary" type="button" class="secondary">测试连接</button>
@@ -168,31 +179,33 @@
         <span class="eyebrow">资料库稿件</span>
         <p id="page-change-text"></p>
       </div>
-      <button id="switch-video" class="secondary">返回当前视频</button>
+      <button id="switch-video" class="secondary compact-btn">返回当前视频</button>
     </aside>
 
     <section id="empty-video" class="empty-state">
-      <span class="empty-mark" aria-hidden="true">文</span>
-      <h2>让视频变成可读的文字</h2>
-      <p>打开抖音、B 站或 YouTube 视频页。侧栏会自动跟随视频；有字幕秒级提取，无字幕本机流式转写。</p>
+      <img class="empty-logo" src="icons/icon-128.png" width="56" height="56" alt="" aria-hidden="true">
+      <h2>把视频变成可读的笔记</h2>
+      <p>打开抖音、B 站或 YouTube 视频页，影读会自动跟随；有字幕秒出，无字幕本机流式转写。</p>
       <button id="empty-read" class="secondary">识别当前视频</button>
     </section>
 
-    <article id="video" hidden>
+    <article id="video" class="video-card" hidden>
       <div class="video-kicker">
         <span id="meta"></span>
         <button id="read" class="text-button" title="重新识别当前页面">重新识别</button>
       </div>
       <h2 id="title"></h2>
       <details id="video-details">
-        <summary>视频信息 <span aria-hidden="true">⌄</span></summary>
+        <summary>视频详情 <span aria-hidden="true">⌄</span></summary>
         <p id="description"></p>
-        <a id="source" target="_blank" rel="noopener noreferrer">打开原视频 ↗</a>
-        <span id="video-id"></span>
+        <div class="video-detail-links">
+          <a id="source" target="_blank" rel="noopener noreferrer">打开原视频 ↗</a>
+          <span id="video-id"></span>
+        </div>
       </details>
     </article>
 
-    <section id="task-area" hidden>
+    <section id="task-area" class="task-card" hidden>
       <div class="generate-row">
         <button id="transcribe" disabled>生成文字稿</button>
         <label class="sr-only" for="asr-language">识别语言</label>
@@ -226,15 +239,24 @@
 
     <section id="reading" hidden>
       <nav class="reading-nav" aria-label="内容视图">
-        <div role="tablist" aria-label="阅读内容">
+        <div role="tablist" aria-label="阅读内容" class="reading-pills">
           <button id="transcript-tab" role="tab" aria-controls="transcript-view" aria-selected="true" class="tab selected" data-view="transcript">文字稿</button>
           <button id="summary-tab" role="tab" aria-controls="summary-view" aria-selected="false" class="tab" data-view="summary">摘要</button>
         </div>
         <span id="read-stats"></span>
       </nav>
 
+      <div id="reading-tools" class="reading-tools" hidden>
+        <span id="transcript-source">原始识别 · 未校对</span>
+        <div class="action-chips">
+          <button id="copy-for-ai-top" class="chip-btn" disabled title="复制提示词与完整全文，直接粘贴给免费网页 AI">给 AI</button>
+          <button id="sync-obsidian" class="chip-btn" disabled title="写入已配置的 Obsidian / 导出文件夹">存 Obsidian</button>
+          <button id="copy" class="chip-btn accent-chip" disabled>复制</button>
+        </div>
+      </div>
+
       <details id="export-panel" class="export-panel">
-        <summary>导出文字稿 / AI 总结 <span aria-hidden="true">↓</span></summary>
+        <summary>下载文件（Markdown / TXT） <span aria-hidden="true">⌄</span></summary>
         <div class="export-options">
           <label for="export-content">
             导出内容
@@ -257,13 +279,6 @@
       </details>
 
       <section id="transcript-view" role="tabpanel" aria-labelledby="transcript-tab">
-        <div id="reading-tools" class="reading-tools" hidden>
-          <span id="transcript-source">原始识别 · 未校对</span>
-          <div>
-            <button id="copy-for-ai-top" class="text-button" disabled title="复制提示词与完整全文，直接粘贴给免费网页 AI">复制给 AI</button>
-            <button id="copy" class="text-button" disabled>复制全文</button>
-          </div>
-        </div>
         <div id="transcript" class="prose empty-copy">点一下“生成文字稿”，就能在这里阅读全文。</div>
       </section>
 

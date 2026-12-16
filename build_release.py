@@ -10,7 +10,7 @@ source = ROOT / 'extension'
 out = ROOT / 'outputs'
 out.mkdir(exist_ok=True)
 version = json.loads((source / 'manifest.json').read_text())['version']
-names = ['manifest.json', 'background.js', 'connection.js', 'extract.js', 'bilibili.js', 'youtube.js', 'platforms.js', 'reader.js', 'panel.html', 'panel.js', 'panel.css']
+names = ['manifest.json', 'background.js', 'connection.js', 'extract.js', 'bilibili.js', 'youtube.js', 'platforms.js', 'reader.js', 'panel.html', 'panel.js', 'panel.css', 'icons/icon-16.png', 'icons/icon-32.png', 'icons/icon-48.png', 'icons/icon-128.png']
 directory = out / f'Chrome扩展-{version}'
 directory.mkdir(exist_ok=True)
 # This is a generated snapshot with an explicit allowlist, not a project copy.
@@ -22,7 +22,9 @@ manifest = []
 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
     for name in names:
         data = (source / name).read_bytes()
-        shutil.copy2(source / name, directory / name)
+        dst = directory / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / name, dst)
         z.writestr(name, data)
         manifest.append({'path': name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
 with zipfile.ZipFile(archive) as z:

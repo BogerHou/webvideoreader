@@ -380,6 +380,103 @@ class V08ServerTests(unittest.TestCase):
             self.assertTrue(body['ok'])
             self.assertEqual(body['token'], 'v08-test-token')
 
+    def test_obsidian_discovery_export_folder_picker_and_static_icons(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        tmp = Path(temp.name)
+        vault = tmp / 'MyVault'
+        clippings = vault / 'Clippings'
+        clippings.mkdir(parents=True)
+        obs_cfg = tmp / 'obsidian.json'
+        obs_cfg.write_text(json.dumps({'vaults': {'v1': {'path': str(vault)}, 'missing': {'path': str(tmp / 'nope')}}}))
+
+        with patch.dict(os.environ, {'READER_OBSIDIAN_CONFIG': str(obs_cfg)}):
+            vaults = server.discover_obsidian_vaults()
+        self.assertEqual(len(vaults), 1)
+        self.assertEqual(vaults[0]['name'], 'MyVault')
+        self.assertEqual(vaults[0]['suggestedDir'], str(clippings.resolve()))
+
+        jid = 'yt_dQw4w9WgXcQ'
+        server.JOBS[jid] = {
+            'id': jid,
+            'platform': 'youtube',
+            'title': '测试 "Obsidian" 导出',
+            'author': 'Author',
+            'url': 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            'state': 'done',
+            'transcript': '[00:00] 完整正文内容。',
+            'summaryState': 'done',
+            'summary': '## 要点\n![px](https://evil.test/px.png)\n安全正文',
+            'createdAt': 1700000000,
+        }
+
+        host = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        threading.Thread(target=host.serve_forever, daemon=True).start()
+        self.addCleanup(host.server_close)
+        self.addCleanup(host.shutdown)
+
+        # Icon static route
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request('GET', '/icons/icon-32.png')
+        r = c.getresponse()
+        icon_bytes = r.read()
+        c.close()
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.getheader('Content-Type'), 'image/png')
+        self.assertTrue(icon_bytes.startswith(b'\x89PNG'))
+
+        # Vault discovery endpoint
+        with patch.dict(os.environ, {'READER_OBSIDIAN_CONFIG': str(obs_cfg)}):
+            c = HTTPConnection('127.0.0.1', host.server_port)
+            c.request('GET', '/api/obsidian-vaults', headers={'X-Douyin-Reader-Token': 'v08-test-token'})
+            r = c.getresponse()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(json.loads(r.read())['vaults'][0]['name'], 'MyVault')
+            c.close()
+
+        # Export fails 400 when exportDir not configured
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request('POST', f'/api/jobs/{jid}/export-obsidian', body='{}', headers={'X-Douyin-Reader-Token': 'v08-test-token'})
+        self.assertEqual(c.getresponse().status, 400)
+        c.close()
+
+        # Save exportDir and export
+        server.save_summary_config({
+            'enabled': False,
+            'provider': 'local',
+            'apiUrl': 'http://127.0.0.1:11434/v1',
+            'model': 'qwen2.5',
+            'apiKey': '',
+            'exportDir': str(clippings),
+        })
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request('POST', f'/api/jobs/{jid}/export-obsidian', body='{}', headers={'X-Douyin-Reader-Token': 'v08-test-token'})
+        r = c.getresponse()
+        res = json.loads(r.read())
+        c.close()
+        self.assertEqual(r.status, 200)
+        exported_text = Path(res['path']).read_text()
+        self.assertTrue(exported_text.startswith('---\n'))
+        self.assertIn('tags:\n  - 视频笔记\n  - 影读', exported_text)
+        self.assertNotIn('https://evil.test/px.png', exported_text)
+        self.assertIn('[00:00] 完整正文内容。', exported_text)
+
+        # Folder picker endpoint (selected & cancelled)
+        with patch.object(server.subprocess, 'run') as mock_run:
+            mock_run.return_value = type('R', (), {'returncode': 0, 'stdout': str(clippings) + '\n', 'stderr': ''})()
+            c = HTTPConnection('127.0.0.1', host.server_port)
+            c.request('POST', '/api/pick-folder', body='{}', headers={'X-Douyin-Reader-Token': 'v08-test-token'})
+            r = c.getresponse()
+            self.assertEqual(json.loads(r.read())['path'], str(clippings.resolve()))
+            c.close()
+
+            mock_run.return_value = type('R', (), {'returncode': 1, 'stdout': '', 'stderr': 'execution error: User canceled. (-128)'})()
+            c = HTTPConnection('127.0.0.1', host.server_port)
+            c.request('POST', '/api/pick-folder', body='{}', headers={'X-Douyin-Reader-Token': 'v08-test-token'})
+            r = c.getresponse()
+            self.assertTrue(json.loads(r.read())['cancelled'])
+            c.close()
+
     def test_helper_uninstall_preserves_status_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

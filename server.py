@@ -66,6 +66,10 @@ STATIC_PATHS = {
     '/bilibili.js': 'bilibili.js',
     '/youtube.js': 'youtube.js',
     '/platforms.js': 'platforms.js',
+    '/icons/icon-16.png': 'icons/icon-16.png',
+    '/icons/icon-32.png': 'icons/icon-32.png',
+    '/icons/icon-48.png': 'icons/icon-48.png',
+    '/icons/icon-128.png': 'icons/icon-128.png',
 }
 
 
@@ -384,35 +388,126 @@ def recognized_text(transcript: str) -> str:
     return re.sub(r'[\W_]+', '', body)
 
 
-def _auto_export_job(job: dict):
+def discover_obsidian_vaults() -> list[dict]:
+    cfg_path = Path(
+        os.environ.get('READER_OBSIDIAN_CONFIG', str(Path.home() / 'Library/Application Support/obsidian/obsidian.json'))
+    ).expanduser()
+    if not cfg_path.is_file():
+        return []
     try:
-        config = load_summary_config()
-    except Exception:
-        return
-    export_dir = (config.get('exportDir') or '').strip()
+        data = json.loads(cfg_path.read_text())
+    except (OSError, ValueError):
+        return []
+    vaults = data.get('vaults')
+    if not isinstance(vaults, dict):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for entry in vaults.values():
+        if not isinstance(entry, dict):
+            continue
+        raw = entry.get('path')
+        if not isinstance(raw, str) or not raw:
+            continue
+        vault_path = Path(raw).expanduser()
+        if not vault_path.is_dir():
+            continue
+        resolved = str(vault_path.resolve())
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        clippings = vault_path / 'Clippings'
+        suggested = str(clippings.resolve()) if clippings.is_dir() else resolved
+        out.append({
+            'name': vault_path.name,
+            'path': resolved,
+            'suggestedDir': suggested,
+        })
+    return out
+
+
+def pick_local_folder() -> dict:
+    script = 'POSIX path of (choose folder with prompt "选择影读 Markdown 导出文件夹（如 Obsidian 目录）")'
+    try:
+        completed = subprocess.run(
+            ['/usr/bin/osascript', '-e', script],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        return {'ok': False, 'error': '选择文件夹超时，请重试。'}
+    except OSError as exc:
+        return {'ok': False, 'error': f'无法打开系统文件夹选择器：{exc}'}
+    if completed.returncode != 0:
+        err = (completed.stderr or '').strip()
+        if '-128' in err or 'User canceled' in err or '用户已取消' in err:
+            return {'ok': False, 'cancelled': True}
+        return {'ok': False, 'error': '未能选择文件夹，请重试或手动输入路径。'}
+    chosen = completed.stdout.strip()
+    if not chosen:
+        return {'ok': False, 'cancelled': True}
+    target = Path(chosen).expanduser().resolve()
+    if not target.is_dir():
+        return {'ok': False, 'error': '所选路径不是有效文件夹。'}
+    return {'ok': True, 'path': str(target)}
+
+
+def _sanitize_markdown_export(text: str) -> str:
+    text = re.sub(r'!\[([^\]]*)\]\((https?://[^)]+)\)', r'[图片: \1]', str(text or ''), flags=re.IGNORECASE)
+    return re.sub(r'</?(?:script|iframe|object|embed|style|link|meta|img|svg|a)\b[^>]*>', '', text, flags=re.IGNORECASE)
+
+
+def _auto_export_job(job: dict, target_dir_override: str | None = None) -> Path | None:
+    if target_dir_override is not None:
+        export_dir = str(target_dir_override).strip()
+    else:
+        try:
+            config = load_summary_config()
+        except Exception:
+            return None
+        export_dir = (config.get('exportDir') or '').strip()
     if not export_dir or job.get('state') != 'done' or not job.get('transcript'):
-        return
+        return None
     target_dir = Path(export_dir).expanduser()
     if not target_dir.is_dir():
-        return
+        return None
     try:
-        title = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', '_', str(job.get('title') or '视频')).strip('. ')[:40] or '视频'
+        raw_title = str(job.get('title') or '视频').replace('\r', ' ').replace('\n', ' ').strip()
+        safe_yaml_title = raw_title.replace('"', '\\"')
+        safe_yaml_author = str(job.get('author') or '未提供').replace('\r', ' ').replace('\n', ' ').replace('"', '\\"')
+        title = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', '_', raw_title).strip('. ')[:40] or '视频'
         label = media_resolver.PLATFORMS.get(job.get('platform', 'douyin'), {}).get('label', '视频')
+        created_iso = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(job.get('createdAt') or time.time()))
         lines = [
-            f"# {str(job.get('title') or '视频').replace(chr(10), ' ')}",
+            '---',
+            f'title: "{safe_yaml_title}"',
+            f'author: "{safe_yaml_author}"',
+            f'platform: "{label}"',
+            f'source: "{job.get("url") or ""}"',
+            f'video_id: "{job.get("id")}"',
+            f'created: "{created_iso}"',
+            'tags:',
+            '  - 视频笔记',
+            '  - 影读',
+            '---',
             '',
-            f"- 平台：{label}",
-            f"- 作者：{job.get('author') or '未提供'}",
-            f"- 来源：{job.get('url') or ''}",
-            f"- 视频编号：{job.get('id')}",
+            f'# {raw_title}',
+            '',
+            f'- 平台：{label}',
+            f'- 作者：{job.get("author") or "未提供"}',
+            f'- 来源：{job.get("url") or ""}',
+            f'- 视频编号：{job.get("id")}',
         ]
         if job.get('summaryState') == 'done' and job.get('summary'):
-            lines.extend(['', '## AI 全文总结', '', job['summary']])
+            lines.extend(['', '## AI 全文总结', '', _sanitize_markdown_export(job['summary'])])
         lines.extend(['', '## 完整文字稿', '', job['transcript'], ''])
         out_path = target_dir / f"{label}-{title}-{job['id']}.md"
         write_private_text(out_path, '\n'.join(lines))
+        return out_path
     except OSError:
-        pass
+        return None
 
 
 def _should_use_baocut_cli() -> bool:
@@ -1451,8 +1546,9 @@ class Handler(BaseHTTPRequestHandler):
         req_path = parsed.path
         if req_path in STATIC_PATHS:
             file = ROOT / 'extension' / STATIC_PATHS[req_path]
-            mime = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css'}[file.suffix]
-            self.headers_for(200, mime + '; charset=utf-8', html_csp=(file.suffix == '.html'))
+            mime = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png'}[file.suffix]
+            ctype = mime if file.suffix == '.png' else mime + '; charset=utf-8'
+            self.headers_for(200, ctype, html_csp=(file.suffix == '.html'))
             self.wfile.write(file.read_bytes())
             return
         if req_path == '/api/pair':
@@ -1499,6 +1595,8 @@ class Handler(BaseHTTPRequestHandler):
             })
         elif req_path == '/api/summary-config':
             self.send_json(200, public_summary_config())
+        elif req_path == '/api/obsidian-vaults':
+            self.send_json(200, {'vaults': discover_obsidian_vaults()})
         elif req_path == '/api/jobs':
             qs = parse_qs(parsed.query)
             try:
@@ -1551,7 +1649,7 @@ class Handler(BaseHTTPRequestHandler):
             if size < 0 or size > 2 * 1024 * 1024:
                 raise ValueError('请求大小无效。')
             if size == 0:
-                if req_path.endswith('/cancel'):
+                if req_path in ('/api/pick-folder',) or req_path.endswith(('/cancel', '/export-obsidian')):
                     data = {}
                 else:
                     raise ValueError('请求大小无效。')
@@ -1580,6 +1678,29 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(202, submit_from_url(data))
                 else:
                     raise ValueError('缺少视频信息或链接。')
+            elif req_path == '/api/pick-folder':
+                self.send_json(200, pick_local_folder())
+            elif req_path.startswith('/api/jobs/') and req_path.endswith('/export-obsidian'):
+                job_id = req_path[len('/api/jobs/'):-len('/export-obsidian')]
+                with LOCK:
+                    job = JOBS.get(job_id)
+                    job_copy = job.copy() if job else None
+                if not job_copy:
+                    self.send_json(404, {'error': '任务不存在。'})
+                    return
+                if job_copy.get('state') != 'done' or not job_copy.get('transcript'):
+                    raise ValueError('请先完成文字稿后再导出到 Obsidian。')
+                target_dir = data.get('dir')
+                if target_dir is None:
+                    target_dir = (load_summary_config().get('exportDir') or '').strip()
+                if not target_dir:
+                    raise ValueError('尚未设置导出文件夹，请在设置中点击“选择文件夹…”或选择 Obsidian 库。')
+                if not Path(str(target_dir)).expanduser().is_dir():
+                    raise ValueError('导出文件夹不存在，请在设置中重新选择。')
+                out_path = _auto_export_job(job_copy, target_dir_override=str(target_dir))
+                if not out_path:
+                    raise ValueError('写入 Obsidian 文件失败，请检查文件夹权限。')
+                self.send_json(200, {'ok': True, 'path': str(out_path), 'filename': out_path.name})
             elif req_path.startswith('/api/jobs/') and req_path.endswith('/cancel'):
                 job_id = req_path[len('/api/jobs/'):-len('/cancel')]
                 try:

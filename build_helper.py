@@ -23,8 +23,10 @@ assets = WORK / 'assets/extension'
 if assets.exists():
     shutil.rmtree(assets)
 assets.mkdir(parents=True, exist_ok=True)
-for name in ['manifest.json', 'background.js', 'connection.js', 'panel.html', 'panel.css', 'panel.js', 'extract.js', 'reader.js', 'bilibili.js', 'youtube.js', 'platforms.js']:
-    shutil.copy2(ROOT/'extension'/name, assets/name)
+for name in ['manifest.json', 'background.js', 'connection.js', 'panel.html', 'panel.css', 'panel.js', 'extract.js', 'reader.js', 'bilibili.js', 'youtube.js', 'platforms.js', 'icons/icon-16.png', 'icons/icon-32.png', 'icons/icon-48.png', 'icons/icon-128.png']:
+    dst = assets/name
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT/'extension'/name, dst)
 spec = WORK / 'ReaderEngine.spec'
 spec.write_text(f"""a = Analysis([{str(ROOT/'helper_engine.py')!r}], pathex=[{str(ROOT)!r}], binaries=[],
     datas=[({str(assets)!r}, 'extension')], hiddenimports=['server', 'asr_engine', 'media_resolver', 'certifi'])

@@ -40,10 +40,10 @@
     </div>
 
     <section class="setting-group">
-      <h3>本机服务与助手</h3>
-      <p id="connection-help" class="muted">可配合“视频文字稿助手.app”自动连接，也可运行“启动本地服务.command”后手动填入连接码。</p>
+      <h3>本机服务（后台自启）</h3>
+      <p id="connection-help" class="muted">本机服务已在后台自动运行时，侧栏会自动完成配对连接，无需粘贴连接码。</p>
       <div class="config-actions">
-        <button id="reconnect">连接本机助手</button>
+        <button id="reconnect">重新连接</button>
         <span id="helper-controls">
           <button id="open-helper" class="secondary">打开助手</button>
           <button id="restart-helper" class="text-button">重启服务</button>
@@ -51,12 +51,12 @@
       </div>
       <p id="settings-status" role="status" class="muted"></p>
       <details class="helper-install">
-        <summary>连接帮助（助手 / 本地脚本）</summary>
+        <summary>连接帮助（后台自启 / 手动连接）</summary>
         <ol>
-          <li>推荐：打开 <code>启动本地服务.command</code>，复制连接码在下方“手动连接旧服务”填入即可长期自用。</li>
-          <li>或安装“视频文字稿助手.app”到应用程序并打开一次，实现自动唤起。</li>
+          <li>推荐：在项目目录运行 <code>.venv/bin/python manage_service.py install</code> 注册开机自启后，点击上方“重新连接”即可自动配对。</li>
+          <li>或直接双击运行 <code>启动本地服务.command</code>，并在下方手动填入连接码。</li>
         </ol>
-        <p class="muted">扩展 ID（需要时填入助手）：</p>
+        <p class="muted">当前扩展 ID：</p>
         <code id="helper-extension-id"></code>
       </details>
       <details id="manual-connection">

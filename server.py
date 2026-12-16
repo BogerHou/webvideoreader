@@ -1246,6 +1246,47 @@ def delete_job(id: str) -> dict:
     return {'ok': True, 'id': id}
 
 
+def _trusted_local_pair_origin(origin: str) -> bool:
+    if os.environ.get('READER_LOCAL_AUTO_PAIR') != '1':
+        return False
+    m = re.fullmatch(r'chrome-extension://([a-p]{32})', origin or '')
+    if not m:
+        return False
+    eid = m.group(1)
+    allowed_raw = os.environ.get('READER_ALLOWED_EXTENSION_IDS', '').strip()
+    if allowed_raw:
+        allowed_ids = {x.strip() for x in allowed_raw.split(',') if x.strip()}
+        if eid in allowed_ids:
+            return True
+    ext_target = (ROOT / 'extension').resolve()
+    chrome_dir = Path(os.environ.get('READER_CHROME_HOME', str(Path.home() / 'Library/Application Support/Google/Chrome')))
+    for profile in chrome_dir.glob('*'):
+        if profile.name != 'Default' and not re.fullmatch(r'Profile \d+', profile.name):
+            continue
+        for fn in ('Preferences', 'Secure Preferences'):
+            prefs_path = profile / fn
+            if not prefs_path.is_file():
+                continue
+            try:
+                prefs = json.loads(prefs_path.read_text())
+            except (OSError, ValueError):
+                continue
+            settings = (prefs.get('extensions') or {}).get('settings')
+            if not isinstance(settings, dict):
+                continue
+            entry = settings.get(eid)
+            if not isinstance(entry, dict):
+                continue
+            raw_path = entry.get('path')
+            if isinstance(raw_path, str) and raw_path:
+                try:
+                    if Path(raw_path).resolve() == ext_target:
+                        return True
+                except OSError:
+                    continue
+    return False
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 15
 
@@ -1324,8 +1365,27 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Access-Control-Allow-Origin', self.headers.get('Origin', ORIGIN))
         self.send_header('Vary', 'Origin')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-Douyin-Reader-Token')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-Douyin-Reader-Token, X-WVR-Pair')
         self.end_headers()
+
+    def _handle_pair(self):
+        if os.environ.get('READER_LOCAL_AUTO_PAIR') != '1':
+            self.send_json(404, {'error': '没有这个接口。'})
+            return
+        if not self.valid_host() or self.headers.get('X-WVR-Pair') != '1':
+            self.send_json(403, {'error': '无效的配对请求。'})
+            return
+        origin = self.headers.get('Origin', '')
+        if not origin:
+            if self.command == 'GET':
+                self.send_json(400, {'error': 'origin_required'})
+            else:
+                self.send_json(403, {'error': '缺少扩展来源。'})
+            return
+        if not _trusted_local_pair_origin(origin):
+            self.send_json(403, {'error': '此扩展未获准自动配对。'})
+            return
+        self.send_json(200, {'ok': True, 'token': TOKEN, 'version': VERSION})
 
     def _stream_job(self, job_id: str):
         with LOCK:
@@ -1394,6 +1454,9 @@ class Handler(BaseHTTPRequestHandler):
             mime = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css'}[file.suffix]
             self.headers_for(200, mime + '; charset=utf-8', html_csp=(file.suffix == '.html'))
             self.wfile.write(file.read_bytes())
+            return
+        if req_path == '/api/pair':
+            self._handle_pair()
             return
         if not self.authorized():
             self.send_json(401, {'error': '连接码不正确，请在设置中粘贴 data/token.txt 的内容。'})
@@ -1470,10 +1533,19 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host():
             self.send_json(403, {'error': 'Host 不被允许。'})
             return
+        req_path = urlparse(self.path).path
+        if req_path == '/api/pair':
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+                if 0 < size <= 4096:
+                    self.rfile.read(size)
+            except (ValueError, OSError):
+                pass
+            self._handle_pair()
+            return
         if not self.authorized():
             self.send_json(401, {'error': '请先连接本机服务：设置中填入 data/token.txt 的连接码。'})
             return
-        req_path = urlparse(self.path).path
         try:
             size = int(self.headers.get('Content-Length', '0'))
             if size < 0 or size > 2 * 1024 * 1024:

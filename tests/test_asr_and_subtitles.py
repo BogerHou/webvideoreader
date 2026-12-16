@@ -158,6 +158,7 @@ class MlxEngineTests(unittest.TestCase):
         self.assertEqual(plist['ProgramArguments'], ['/tmp/proj/.venv/bin/python', '-B', '/tmp/proj/server.py', '--port', '9876'])
         self.assertEqual(plist['EnvironmentVariables']['READER_DATA_DIR'], '/tmp/data')
         self.assertEqual(plist['EnvironmentVariables']['READER_ASR_IDLE_TTL'], '300')
+        self.assertEqual(plist['EnvironmentVariables']['READER_LOCAL_AUTO_PAIR'], '1')
         self.assertTrue(plist['RunAtLoad'])
         self.assertTrue(plist['KeepAlive'])
 
@@ -345,6 +346,39 @@ class V08ServerTests(unittest.TestCase):
             self.assertTrue([h for h in remote_opener.handlers if isinstance(h, server.urllib.request.ProxyHandler)])
         with self.assertRaisesRegex(ValueError, '自身'):
             server.normalize_endpoint('http://127.0.0.1:8765/v1')
+
+    def test_local_auto_pair_endpoint_enforces_origin_and_header(self):
+        host = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        threading.Thread(target=host.serve_forever, daemon=True).start()
+        self.addCleanup(host.server_close)
+        self.addCleanup(host.shutdown)
+
+        def call(method, headers):
+            c = HTTPConnection('127.0.0.1', host.server_port)
+            c.request(method, '/api/pair', body='{}' if method == 'POST' else None, headers=headers)
+            r = c.getresponse()
+            body = json.loads(r.read())
+            c.close()
+            return r.status, body
+
+        code, _ = call('GET', {'X-WVR-Pair': '1'})
+        self.assertEqual(code, 404)
+
+        eid = 'a' * 32
+        with patch.dict(os.environ, {'READER_LOCAL_AUTO_PAIR': '1', 'READER_ALLOWED_EXTENSION_IDS': eid}):
+            code, _ = call('POST', {'Origin': f'chrome-extension://{eid}'})
+            self.assertEqual(code, 403)
+            code, body = call('GET', {'X-WVR-Pair': '1'})
+            self.assertEqual(code, 400)
+            self.assertEqual(body['error'], 'origin_required')
+            code, _ = call('POST', {'Origin': 'https://evil.example', 'X-WVR-Pair': '1'})
+            self.assertEqual(code, 403)
+            code, _ = call('POST', {'Origin': 'chrome-extension://' + 'b' * 32, 'X-WVR-Pair': '1'})
+            self.assertEqual(code, 403)
+            code, body = call('POST', {'Origin': f'chrome-extension://{eid}', 'X-WVR-Pair': '1'})
+            self.assertEqual(code, 200)
+            self.assertTrue(body['ok'])
+            self.assertEqual(body['token'], 'v08-test-token')
 
     def test_helper_uninstall_preserves_status_fields(self):
         with tempfile.TemporaryDirectory() as tmp:

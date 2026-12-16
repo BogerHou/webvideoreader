@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import socket
 import subprocess
 import sys
@@ -23,6 +24,39 @@ DEFAULT_PORT = 8765
 DEFAULT_IDLE_TTL = 300
 
 
+def discover_local_extension_ids(root: Path) -> list[str]:
+    ext_target = (root / 'extension').resolve()
+    chrome_dir = Path(os.environ.get('READER_CHROME_HOME', str(Path.home() / 'Library/Application Support/Google/Chrome')))
+    found: set[str] = set()
+    if not chrome_dir.is_dir():
+        return []
+    for profile in chrome_dir.glob('*'):
+        if profile.name != 'Default' and not re.fullmatch(r'Profile \d+', profile.name):
+            continue
+        for fn in ('Preferences', 'Secure Preferences'):
+            prefs_path = profile / fn
+            if not prefs_path.is_file():
+                continue
+            try:
+                prefs = json.loads(prefs_path.read_text())
+            except (OSError, ValueError):
+                continue
+            settings = (prefs.get('extensions') or {}).get('settings')
+            if not isinstance(settings, dict):
+                continue
+            for eid, entry in settings.items():
+                if not re.fullmatch(r'[a-p]{32}', eid) or not isinstance(entry, dict):
+                    continue
+                raw_path = entry.get('path')
+                if isinstance(raw_path, str) and raw_path:
+                    try:
+                        if Path(raw_path).resolve() == ext_target:
+                            found.add(eid)
+                    except OSError:
+                        continue
+    return sorted(found)
+
+
 def build_plist(
     root: Path,
     python_bin: Path,
@@ -30,18 +64,24 @@ def build_plist(
     log_path: Path,
     port: int = DEFAULT_PORT,
     idle_ttl: int = DEFAULT_IDLE_TTL,
+    extension_ids: list[str] | None = None,
 ) -> dict:
+    ids = extension_ids if extension_ids is not None else discover_local_extension_ids(root)
+    env = {
+        'HOME': str(Path.home()),
+        'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'READER_DATA_DIR': str(data_dir),
+        'READER_ASR_IDLE_TTL': str(idle_ttl),
+        'READER_LOCAL_AUTO_PAIR': '1',
+    }
+    if ids:
+        env['READER_ALLOWED_EXTENSION_IDS'] = ','.join(ids)
     return {
         'Label': LABEL,
         'ProgramArguments': [str(python_bin), '-B', str(root / 'server.py'), '--port', str(port)],
         'WorkingDirectory': str(root),
-        'EnvironmentVariables': {
-            'HOME': str(Path.home()),
-            'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
-            'PYTHONDONTWRITEBYTECODE': '1',
-            'READER_DATA_DIR': str(data_dir),
-            'READER_ASR_IDLE_TTL': str(idle_ttl),
-        },
+        'EnvironmentVariables': env,
         'RunAtLoad': True,
         'KeepAlive': True,
         'StandardOutPath': str(log_path),

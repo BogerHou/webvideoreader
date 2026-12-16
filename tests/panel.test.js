@@ -147,3 +147,12 @@ test('renderSummary 安全渲染代码块、有序列表、引用且不执行 HT
  p.api.renderSummary('## 标题\n1. 第一步 `npm test`\n> 引用提示\n```js\nconst x = "<script>";\n```');
  assert.ok(p.e.summary.children.length>=4);
 });
+test('无连接码时优先通过本机 /api/pair 自动配对，无需 Native Messaging 助手',async()=>{
+ const p=await panel({noToken:true,native:async()=>{throw Error('should not call native');}});
+ // Initial load failed native (mock /api/pair returned 404); now enable /api/pair.
+ p.intercept(path=>path==='/api/pair'?{ok:true,status:200,json:async()=>({ok:true,token:'paired-local-token-long-enough'})}:null);
+ await p.api.connect();
+ assert.equal(p.e['connection-label'].textContent,'本机已连接');
+ assert.equal(p.e['connection-notice'].hidden,true);
+ assert.equal(p.nativeCalls.length,1); // only the initial attempt before /api/pair was enabled
+});

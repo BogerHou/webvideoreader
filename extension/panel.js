@@ -69,15 +69,15 @@ function setConnection(value) {
   $('connection').classList.toggle('connected', value);
   $('connection-label').textContent = value ? '本机已连接' : helperConnecting ? '正在启动…' : '未连接';
   $('connection-help').textContent = value
-    ? '已连接。下次打开侧栏会自动启动服务并连接，无需填写连接码。'
-    : '首次使用，请打开“视频文字稿助手.app”自动连接，或展开下方连接帮助启动本地服务。';
+    ? '已自动连接本机服务，无需手动配置连接码。'
+    : '请确认本机后台服务已启动（可点击“重新连接”自动配对），或展开下方连接帮助。';
   $('connection-notice').hidden = value;
   $('connection-notice-text').textContent = helperConnecting
     ? '正在启动并连接本机服务…'
     : connectionError || '正在连接本机助手…';
   $('reconnect').disabled = helperConnecting;
   $('restart-helper').disabled = helperConnecting;
-  $('reconnect').textContent = helperConnecting ? '正在连接…' : '连接本机助手';
+  $('reconnect').textContent = helperConnecting ? '正在连接…' : '重新连接';
 }
 
 async function request(path, body, timeout = 15000, methodOverride = null) {
@@ -875,11 +875,37 @@ async function refreshJobs() {
   }
 }
 
+async function autoPairLocalService() {
+  if (!extensionMode) return null;
+  try {
+    let resp = await fetch(base + '/api/pair', {
+      method: 'GET',
+      signal: AbortSignal.timeout(3000),
+      headers: {'X-WVR-Pair': '1'},
+    });
+    if (resp.status === 400) {
+      resp = await fetch(base + '/api/pair', {
+        method: 'POST',
+        signal: AbortSignal.timeout(3000),
+        headers: {'Content-Type': 'application/json', 'X-WVR-Pair': '1'},
+        body: '{}',
+      });
+    }
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (!data?.ok || typeof data.token !== 'string' || data.token.length < 20) return null;
+    await chrome.storage.local.set({readerToken: data.token});
+    return data.token;
+  } catch {
+    return null;
+  }
+}
+
 async function connect({manual = false, restart = false} = {}) {
   if (!restart && connectionAttempt) return connectionAttempt;
   const task = (async () => {
     try {
-      if (restart || !token) throw new Error('需要本机助手');
+      if (restart || !token) throw new Error('需要本机连接');
       health = await request('/api/health');
     } catch (previous) {
       if (!extensionMode || manual) throw previous;
@@ -887,12 +913,26 @@ async function connect({manual = false, restart = false} = {}) {
       connectionError = '';
       setConnection(false);
       try {
+        if (!restart) {
+          const pairedToken = await autoPairLocalService();
+          if (pairedToken) {
+            helperUnavailable = false;
+            token = pairedToken;
+            $('token').value = '';
+            health = await request('/api/health');
+            connectionError = '';
+            setConnection(true);
+            updateButtons();
+            await refreshJobs();
+            return;
+          }
+        }
         const response = await chrome.runtime.sendMessage({type: 'connect-helper', restart});
         if (response?.error) {
           if (/请先打开|尚未配对/.test(response.error)) helperUnavailable = true;
           throw new Error(response.error);
         }
-        if (!response?.ok || !response.token) throw new Error('请重载“视频文字稿”扩展，再打开侧栏连接本机助手。');
+        if (!response?.ok || !response.token) throw new Error('请重载“视频文字稿”扩展，再打开侧栏连接本机服务。');
         helperUnavailable = false;
         token = response.token;
         $('token').value = '';

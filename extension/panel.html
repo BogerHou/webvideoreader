@@ -74,7 +74,7 @@
     </section>
 
     <section class="setting-card">
-      <h3>阅读外观</h3>
+      <h3>阅读外观与语言</h3>
       <label class="setting-row" for="font-size">
         文字大小
         <select id="font-size">
@@ -90,6 +90,16 @@
           <option value="light">纸感浅色</option>
         </select>
       </label>
+      <label class="setting-row" for="asr-language">
+        语音识别语言
+        <select id="asr-language" title="无字幕转写时生效">
+          <option value="auto" selected>自动语言</option>
+          <option value="zh">中文</option>
+          <option value="en">英文</option>
+          <option value="ja">日文</option>
+          <option value="yue">粤语</option>
+        </select>
+      </label>
     </section>
 
     <section class="setting-card" id="summary-settings">
@@ -99,6 +109,14 @@
         <label class="setting-row toggle-row" for="summary-enabled">
           自动生成详细总结
           <input id="summary-enabled" type="checkbox">
+        </label>
+        <label class="setting-row" for="summary-style">
+          默认总结风格
+          <select id="summary-style" title="总结风格">
+            <option value="detailed" selected>详细</option>
+            <option value="concise">精简</option>
+            <option value="outline">大纲</option>
+          </select>
         </label>
         <label class="field" for="summary-provider">
           服务商
@@ -208,14 +226,6 @@
     <section id="task-area" class="task-card" hidden>
       <div class="generate-row">
         <button id="transcribe" disabled>生成文字稿</button>
-        <label class="sr-only" for="asr-language">识别语言</label>
-        <select id="asr-language" class="lang-select" title="语音识别语言（仅无字幕转写时生效）">
-          <option value="auto" selected>自动语言</option>
-          <option value="zh">中文</option>
-          <option value="en">英文</option>
-          <option value="ja">日文</option>
-          <option value="yue">粤语</option>
-        </select>
         <span id="task-hint" class="muted">字幕优先，本机流式转写</span>
       </div>
       <div id="progress" hidden>
@@ -243,17 +253,57 @@
           <button id="transcript-tab" role="tab" aria-controls="transcript-view" aria-selected="true" class="tab selected" data-view="transcript">文字稿</button>
           <button id="summary-tab" role="tab" aria-controls="summary-view" aria-selected="false" class="tab" data-view="summary">摘要</button>
         </div>
-        <span id="read-stats"></span>
+        <div class="reading-nav-right">
+          <span id="read-stats"></span>
+          <button id="open-reader" class="chip-btn accent-chip" disabled title="在弹出大屏窗口中阅读">大屏 ⤢</button>
+        </div>
       </nav>
 
       <div id="reading-tools" class="reading-tools" hidden>
-        <span id="transcript-source">原始识别 · 未校对</span>
+        <span id="transcript-source">本机转写</span>
         <div class="action-chips">
           <button id="copy-for-ai-top" class="chip-btn" disabled title="复制提示词与完整全文，直接粘贴给免费网页 AI">给 AI</button>
           <button id="sync-obsidian" class="chip-btn" disabled title="写入已配置的 Obsidian / 导出文件夹">存 Obsidian</button>
           <button id="copy" class="chip-btn accent-chip" disabled>复制</button>
         </div>
       </div>
+
+      <section id="transcript-view" role="tabpanel" aria-labelledby="transcript-tab">
+        <div id="transcript" class="prose empty-copy">点一下“生成文字稿”，就能在这里阅读全文。</div>
+      </section>
+
+      <section id="summary-view" role="tabpanel" aria-labelledby="summary-tab" hidden>
+        <div id="summary-task" class="summary-task">
+          <div class="summary-task-heading">
+            <span id="summary-indicator" aria-hidden="true"></span>
+            <strong id="summary-task-label" role="status" aria-live="polite">等待文字稿</strong>
+            <span id="summary-elapsed"></span>
+          </div>
+          <p id="summary-task-detail" class="muted"></p>
+          <div class="summary-actions">
+            <div class="summary-btn-group">
+              <button id="summarize" class="secondary" disabled>生成详细总结</button>
+              <button id="summarize-chunked" class="secondary" hidden>分段汇总长文</button>
+            </div>
+            <div class="summary-btn-group">
+              <button id="copy-summary" class="text-button" disabled>复制总结</button>
+              <button id="copy-for-ai" class="text-button" disabled title="免费方案：一键复制完整全文+总结提示词，去网页版 DeepSeek/豆包/Gemini 粘贴">给免费 AI</button>
+              <button id="configure-summary" class="text-button">设置 →</button>
+            </div>
+          </div>
+        </div>
+        <p id="summary-hint" class="muted summary-destination" hidden></p>
+        <p id="summary-source" class="eyebrow" hidden></p>
+        <div id="summary" class="prose"></div>
+        <details id="native-summary-details" hidden>
+          <summary>平台已有摘要</summary>
+          <p id="native-summary-text" class="muted"></p>
+        </details>
+        <details id="native-chapters" hidden>
+          <summary>视频章节</summary>
+          <div id="chapters"></div>
+        </details>
+      </section>
 
       <details id="export-panel" class="export-panel">
         <summary>下载文件（Markdown / TXT） <span aria-hidden="true">⌄</span></summary>
@@ -277,51 +327,6 @@
         <p id="export-hint" class="muted"></p>
         <button id="download" class="secondary" disabled>下载文件</button>
       </details>
-
-      <section id="transcript-view" role="tabpanel" aria-labelledby="transcript-tab">
-        <div id="transcript" class="prose empty-copy">点一下“生成文字稿”，就能在这里阅读全文。</div>
-      </section>
-
-      <section id="summary-view" role="tabpanel" aria-labelledby="summary-tab" hidden>
-        <div id="summary-task" class="summary-task">
-          <div class="summary-task-heading">
-            <span id="summary-indicator" aria-hidden="true"></span>
-            <strong id="summary-task-label" role="status" aria-live="polite">等待文字稿</strong>
-            <span id="summary-elapsed"></span>
-          </div>
-          <p id="summary-task-detail" class="muted"></p>
-          <div class="summary-actions">
-            <div class="summary-btn-group">
-              <button id="summarize" class="secondary" disabled>生成详细总结</button>
-              <label class="sr-only" for="summary-style">总结风格</label>
-              <select id="summary-style" class="style-select" title="总结风格">
-                <option value="detailed" selected>详细</option>
-                <option value="concise">精简</option>
-                <option value="outline">大纲</option>
-              </select>
-              <button id="summarize-chunked" class="secondary" hidden>分段汇总长文</button>
-            </div>
-            <div class="summary-btn-group">
-              <button id="copy-for-ai" class="text-button" disabled title="免费方案：一键复制完整全文+总结提示词，去网页版 DeepSeek/豆包/Gemini 粘贴">复制给免费 AI</button>
-              <button id="configure-summary" class="text-button">模型设置 →</button>
-            </div>
-          </div>
-        </div>
-        <p id="summary-hint" class="muted summary-destination"></p>
-        <div class="summary-export">
-          <p id="summary-source" class="eyebrow"></p>
-          <button id="copy-summary" class="text-button" disabled>复制总结</button>
-        </div>
-        <div id="summary" class="prose"></div>
-        <details id="native-summary-details" hidden>
-          <summary>平台已有摘要</summary>
-          <p id="native-summary-text" class="muted"></p>
-        </details>
-        <details id="native-chapters" hidden>
-          <summary>视频章节</summary>
-          <div id="chapters"></div>
-        </details>
-      </section>
     </section>
   </main>
 

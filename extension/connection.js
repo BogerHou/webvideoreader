@@ -62,5 +62,13 @@ export function ensureLocalService(api, {restart = false} = {}) {
 
 // A website content script must never gain native access or receive a token.
 export function trustedPanel(api, sender) {
-  return sender?.id === api.runtime.id && !sender.tab && sender.url === api.runtime.getURL('panel.html');
+  if (sender?.id !== api.runtime.id || typeof sender.url !== 'string') return false;
+  if (!sender.tab && sender.url === api.runtime.getURL('panel.html')) return true;
+  try {
+    const expected = new URL(api.runtime.getURL('reader-view.html'));
+    const actual = new URL(sender.url);
+    return actual.origin === expected.origin && actual.pathname === expected.pathname;
+  } catch {
+    return false;
+  }
 }

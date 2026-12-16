@@ -5,6 +5,45 @@ import {ensureLocalService, callNative, trustedPanel} from './connection.js';
 const pending = new Map();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const TEMP_TABS_KEY = 'wvrTempTabIds';
+const READER_WINDOW_KEY = 'wvrReaderWindowId';
+
+async function openReaderWindow(api, message) {
+  const jobId = message?.jobId;
+  if (!validVideoId(jobId)) {
+    throw new Error('无效的视频编号，无法打开大屏阅读。');
+  }
+  const view = ['split', 'summary', 'transcript'].includes(message?.view) ? message.view : 'split';
+  const params = new URLSearchParams({id: jobId, view});
+  if (Number.isInteger(message?.tabId)) params.set('tabId', String(message.tabId));
+  const url = api.runtime.getURL('reader-view.html?' + params.toString());
+
+  const session = api.storage?.session;
+  if (session && api.windows?.get) {
+    try {
+      const stored = await session.get(READER_WINDOW_KEY);
+      const existingId = stored?.[READER_WINDOW_KEY];
+      if (Number.isInteger(existingId)) {
+        const win = await api.windows.get(existingId, {populate: true}).catch(() => null);
+        const firstTab = win?.tabs?.[0];
+        if (win && Number.isInteger(firstTab?.id)) {
+          await api.tabs.update(firstTab.id, {url});
+          await api.windows.update(existingId, {focused: true});
+          return {ok: true, windowId: existingId};
+        }
+      }
+    } catch {
+      /* Fall through to creating a new popup window. */
+    }
+  }
+  if (!api.windows?.create) {
+    throw new Error('当前浏览器环境不支持打开大屏弹窗。');
+  }
+  const created = await api.windows.create({url, type: 'popup', width: 1180, height: 840});
+  if (session && Number.isInteger(created?.id)) {
+    await session.set({[READER_WINDOW_KEY]: created.id}).catch(() => {});
+  }
+  return {ok: true, windowId: created?.id};
+}
 
 async function trackTempTab(api, tabId, add) {
   const session = api.storage?.session;
@@ -254,6 +293,13 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
       }).then(
         res => sendResponse(res?.[0]?.result || {ok: false}),
         () => sendResponse({ok: false})
+      );
+      return true;
+    }
+    if (message?.type === 'open-reader') {
+      openReaderWindow(chrome, message).then(
+        result => sendResponse(result),
+        error => sendResponse({error: error?.message || '无法打开大屏阅读窗口。'})
       );
       return true;
     }

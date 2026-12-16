@@ -289,6 +289,15 @@ class V08ServerTests(unittest.TestCase):
         c.close()
         self.assertTrue(server.CANCEL_EVENTS['yt_abcDEF12345'].is_set())
 
+        # Serve popup reader-view static assets
+        for static_path in ('/reader-view.html', '/reader-view.css', '/reader-view.js'):
+            c = HTTPConnection('127.0.0.1', host.server_port)
+            c.request('GET', static_path)
+            r = c.getresponse()
+            self.assertEqual(r.status, 200, static_path)
+            r.read()
+            c.close()
+
         # SSE stream returns snapshot event and closes on terminal job
         c = HTTPConnection('127.0.0.1', host.server_port)
         c.request('GET', '/api/jobs/yt_abcDEF12345/stream', headers={'X-Douyin-Reader-Token': 'v08-test-token'})

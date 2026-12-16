@@ -21,10 +21,12 @@ test('助手缺失、拒绝或响应无效时不覆盖已保存连接信息，�
  const f=fixture(()=>({ok:true,token:'fixture-token-with-enough-characters',health:{ok:true}}));
  await ensureLocalService(f.api,{restart:true});assert.equal(f.calls[0].payload.command,'restart');
 });
-test('只有侧栏可调用助手；网站内容脚本和其他扩展不能获取连接码',()=>{
+test('只有侧栏和大屏阅读页可调用助手；网站内容脚本和其他扩展不能获取连接码',()=>{
  const {api}=fixture();const sender={id:'fixture',url:api.runtime.getURL('panel.html')};
  assert.equal(trustedPanel(api,sender),true);
  assert.equal(trustedPanel(api,{...sender,tab:{id:1}}),false);
+ assert.equal(trustedPanel(api,{id:'fixture',tab:{id:2},url:api.runtime.getURL('reader-view.html?id=123&view=split')}),true);
+ assert.equal(trustedPanel(api,{id:'fixture',tab:{id:2},url:api.runtime.getURL('reader-view.html.evil')}),false);
  assert.equal(trustedPanel(api,{...sender,url:'https://www.douyin.com/'}),false);
  assert.equal(trustedPanel(api,{...sender,id:'other'}),false);
  assert.equal(trustedPanel(api,{}),false);

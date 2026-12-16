@@ -212,9 +212,15 @@ function updateButtons() {
       : '先连接本机服务');
 
   $('copy').disabled = !transcript;
-  if ($('copy-for-ai-top')) $('copy-for-ai-top').disabled = !transcript;
+  if ($('open-reader')) $('open-reader').disabled = !(transcript || lastJob?.summary);
+  if ($('copy-for-ai-top')) {
+    $('copy-for-ai-top').disabled = !transcript;
+    $('copy-for-ai-top').hidden = !!(health?.summaryConfigured && summaryState === 'done');
+  }
   if ($('copy-for-ai')) $('copy-for-ai').disabled = !transcript;
   if ($('sync-obsidian')) $('sync-obsidian').disabled = !transcript || !connected;
+  $('transcript').classList?.toggle('clickable-prose', !!transcript);
+  $('summary').classList?.toggle('clickable-prose', !!(summaryState === 'done' && lastJob?.summary));
   updateExport();
   $('reading-tools').hidden = !transcript;
   $('read-stats').textContent = transcript ? `${transcriptCharCount.toLocaleString('zh-CN')} 字符` : '';
@@ -241,12 +247,12 @@ function updateExport() {
 function updateSummaryProgress() {
   const pending = summarySubmitting || ['queued', 'running'].includes(summaryState);
   let label = '等待文字稿';
-  let detail = '点击“生成文字稿”；完成后会自动开始详细总结，也可一键复制给免费 AI。';
+  let detail = '';
   let state = 'waiting';
   if (summaryState === 'done') {
     state = 'done';
     label = '详细总结已完成';
-    detail = '已保存到本机，重新打开可直接阅读。可切换风格点击「重新总结」。';
+    detail = '';
   } else if (summaryState === 'error' || summarySubmitError) {
     state = 'error';
     label = '总结失败';
@@ -254,33 +260,34 @@ function updateSummaryProgress() {
   } else if (summaryState === 'running') {
     state = 'running';
     label = '正在生成详细总结';
-    detail = '模型正在流式整理观点、论证与关键细节，可继续阅读。';
+    detail = '正在流式整理要点…';
   } else if (summaryState === 'queued') {
     state = 'queued';
     label = '总结已排队';
-    detail = '等待前一个总结完成，轮到这篇后会自动开始。';
+    detail = '等待前一个总结完成。';
   } else if (summarySubmitting) {
     state = 'submitting';
     label = '正在提交总结';
-    detail = '正在把这篇完整文字稿加入总结队列。';
+    detail = '';
   } else if (!connected) {
     state = 'disconnected';
     label = '等待本机连接';
-    detail = '连接本机服务后恢复任务状态。';
+    detail = '连接本机服务后自动同步。';
   } else if (!health?.summaryConfigured) {
     state = 'unconfigured';
     label = '自动总结未启用';
-    detail = '可在设置配置免费本机 Ollama 或方舟 API，或直接点击“复制给免费 AI”。';
+    detail = '可在设置配置免费本机 Ollama 或方舟 API，或直接“给免费 AI”。';
   } else if (jobState === 'error') {
     label = '等待文字稿完成';
-    detail = '先重试语音转写，文字稿完成后会自动生成详细总结。';
+    detail = '先重试语音转写。';
   } else if (transcript) {
     label = '准备生成详细总结';
-    detail = '根据整篇文字稿整理内容概览、详细要点、方法步骤和重要限制。';
+    detail = '';
   }
   $('summary-task').dataset.state = state;
   $('summary-task-label').textContent = label;
   $('summary-task-detail').textContent = detail;
+  $('summary-task-detail').hidden = !detail;
   $('summary').setAttribute('aria-busy', String(pending));
   const started = summaryState === 'running' ? lastJob?.summaryStartedAt : summaryState === 'queued' ? lastJob?.summaryQueuedAt : null;
   $('summary-elapsed').textContent = started
@@ -295,10 +302,11 @@ function updateSummaryProgress() {
     const isOversize = state === 'error' && /45,000|分段/.test(detail || '');
     $('summarize-chunked').hidden = !isOversize || !transcript || !connected || !health?.summaryConfigured || pending;
   }
-  $('configure-summary').hidden = false;
-  $('summary-hint').textContent = health?.summaryConfigured
-    ? `全文交由 ${health.summaryModel} 总结 · ${health.summaryHost}`
-    : '模型未启用时，不会发送文字稿。';
+  if ($('copy-for-ai')) {
+    $('copy-for-ai').hidden = !!health?.summaryConfigured || summaryState === 'done';
+  }
+  $('configure-summary').hidden = !!health?.summaryConfigured && state !== 'error';
+  if ($('summary-hint')) $('summary-hint').textContent = '';
   $('summary-tab').textContent = pending
     ? '摘要 · 生成中'
     : summaryState === 'error' || summarySubmitError
@@ -649,9 +657,9 @@ function renderJob(job) {
       transcriptCharCount = Array.from(transcript).length;
       renderTranscriptText(transcript);
     }
-    const srcLabel = job.transcriptSource === 'subtitle' ? '视频字幕提取' : '原始识别 · 未校对';
+    const srcLabel = job.transcriptSource === 'subtitle' ? '字幕提取' : '本机转写';
     $('transcript-source').textContent = srcLabel;
-    status(job.transcriptSource === 'subtitle' ? '已获取字幕并保存到本机资料库' : '已保存到本机资料库');
+    status('');
   } else if (job.state === 'error') {
     status(readableError(job.error) || '转写失败，可以重试。', true);
     if (!transcript) $('transcript').textContent = '转写还没有完成。可以重试，或先阅读已有摘要。';
@@ -828,6 +836,17 @@ function renderLibrary() {
     };
     row.onclick = () => button.onclick();
 
+    const openBtn = document.createElement('button');
+    openBtn.className = 'job-open-reader';
+    openBtn.title = '大屏阅读';
+    openBtn.setAttribute('aria-label', `大屏阅读 ${displayTitle(job.title)}`);
+    openBtn.textContent = '大屏';
+    openBtn.disabled = job.state !== 'done' && job.summaryState !== 'done';
+    openBtn.onclick = e => {
+      e?.stopPropagation?.();
+      openBigScreen(job.summaryState === 'done' ? 'split' : 'transcript', job.id, null);
+    };
+
     const del = document.createElement('button');
     del.className = 'job-delete';
     del.title = '删除稿件与缓存';
@@ -835,7 +854,7 @@ function renderLibrary() {
     del.textContent = '删';
     del.disabled = ['queued', 'running'].includes(job.state) || ['queued', 'running'].includes(job.summaryState);
     del.onclick = async e => {
-      e.stopPropagation();
+      e?.stopPropagation?.();
       del.disabled = true;
       try {
         await request('/api/jobs/' + encodeURIComponent(job.id), undefined, 10000, 'DELETE');
@@ -847,7 +866,7 @@ function renderLibrary() {
       }
     };
 
-    row.append(button, del);
+    row.append(button, openBtn, del);
     $('jobs').append(row);
   }
   if (!matches.length) {
@@ -1095,6 +1114,52 @@ $('copy-summary').onclick = async () => {
   }
 };
 
+function openBigScreen(view = 'split', jobId = session.current?.id, tabId = session.current?.sourceTabId) {
+  if (!jobId) return;
+  const normalizedView = ['split', 'summary', 'transcript'].includes(view) ? view : 'split';
+  if (extensionMode) {
+    chrome.runtime.sendMessage({
+      type: 'open-reader',
+      jobId,
+      view: normalizedView,
+      ...(Number.isInteger(tabId) ? {tabId} : {}),
+    }).catch(() => {});
+  } else {
+    const p = new URLSearchParams({id: jobId, view: normalizedView});
+    if (Number.isInteger(tabId)) p.set('tabId', String(tabId));
+    window.open?.('/reader-view.html?' + p.toString(), 'clipread-reader', 'popup,width=1180,height=840');
+  }
+}
+
+if ($('open-reader')) {
+  $('open-reader').onclick = () => {
+    openBigScreen(summaryState === 'done' && lastJob?.summary ? 'split' : 'transcript');
+  };
+}
+
+$('transcript').onclick = e => {
+  if (!transcript) return;
+  if (e?.target?.closest?.('button, a')) return;
+  if (window.getSelection?.()?.toString?.().trim()) return;
+  openBigScreen('transcript');
+};
+
+$('summary').onclick = e => {
+  if (!lastJob?.summary) return;
+  if (e?.target?.closest?.('button, a')) return;
+  if (window.getSelection?.()?.toString?.().trim()) return;
+  openBigScreen('summary');
+};
+
+if ($('native-summary-text')) {
+  $('native-summary-text').onclick = e => {
+    if (!session.current?.id || !session.current?.nativeSummary) return;
+    if (e?.target?.closest?.('button, a')) return;
+    if (window.getSelection?.()?.toString?.().trim()) return;
+    openBigScreen('summary');
+  };
+}
+
 async function copyForFreeAi() {
   if (!transcript) return;
   try {
@@ -1225,7 +1290,12 @@ document.addEventListener('keydown', e => {
 });
 
 async function savePreferences() {
-  const preferences = {fontSize: $('font-size').value, theme: $('theme').value};
+  const preferences = {
+    fontSize: $('font-size').value,
+    theme: $('theme').value,
+    summaryStyle: $('summary-style')?.value || 'detailed',
+    asrLanguage: $('asr-language')?.value || 'auto',
+  };
   applyPreferences(preferences);
   if (extensionMode) await chrome.storage.local.set({readerPreferences: preferences});
   else localStorage.setItem('readerPreferences', JSON.stringify(preferences));
@@ -1234,13 +1304,19 @@ async function savePreferences() {
 function applyPreferences(p = {}) {
   const font = ['14', '16', '18'].includes(p.fontSize) ? p.fontSize : '16';
   const theme = p.theme === 'light' ? 'light' : 'dark';
+  const style = ['detailed', 'concise', 'outline'].includes(p.summaryStyle) ? p.summaryStyle : 'detailed';
+  const lang = ['auto', 'zh', 'en', 'ja', 'yue'].includes(p.asrLanguage) ? p.asrLanguage : 'auto';
   $('font-size').value = font;
   $('theme').value = theme;
+  if ($('summary-style')) $('summary-style').value = style;
+  if ($('asr-language')) $('asr-language').value = lang;
   document.documentElement.style.setProperty('--reader-size', font + 'px');
   document.documentElement.dataset.theme = theme;
 }
 
 $('font-size').onchange = $('theme').onchange = savePreferences;
+if ($('summary-style')) $('summary-style').onchange = savePreferences;
+if ($('asr-language')) $('asr-language').onchange = savePreferences;
 
 function configStatus(text, error = false) {
   $('summary-config-status').textContent = text;

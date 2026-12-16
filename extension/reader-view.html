@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>影读 · 大屏阅读</title>
+  <link rel="stylesheet" href="reader-view.css">
+</head>
+<body>
+  <header class="rv-header">
+    <div class="rv-brand">
+      <img src="icons/icon-32.png" width="24" height="24" alt="" aria-hidden="true">
+      <div class="rv-heading">
+        <h1 id="rv-title">正在加载稿件…</h1>
+        <div class="rv-meta-row">
+          <span id="rv-meta"></span>
+          <a id="rv-source" target="_blank" rel="noopener noreferrer" hidden>原视频 ↗</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="rv-controls">
+      <div class="rv-segmented" role="group" aria-label="视图切换">
+        <button id="rv-layout-split" class="rv-seg-btn" data-layout="split" aria-pressed="true">双栏</button>
+        <button id="rv-layout-summary" class="rv-seg-btn" data-layout="summary" aria-pressed="false">摘要</button>
+        <button id="rv-layout-transcript" class="rv-seg-btn" data-layout="transcript" aria-pressed="false">文稿</button>
+      </div>
+
+      <div class="rv-search-box">
+        <label class="sr-only" for="rv-search">搜索内容</label>
+        <input id="rv-search" type="search" placeholder="搜索内容… (⌘F)" autocomplete="off" spellcheck="false">
+        <span id="rv-search-count" aria-live="polite"></span>
+      </div>
+
+      <div class="rv-font-group" role="group" aria-label="字体大小">
+        <button id="rv-font-dec" class="rv-icon-btn" title="缩小字号" aria-label="缩小字号">A-</button>
+        <button id="rv-font-inc" class="rv-icon-btn" title="放大字号" aria-label="放大字号">A+</button>
+        <button id="rv-theme" class="rv-icon-btn" title="切换深浅主题" aria-label="切换深浅主题">◐</button>
+      </div>
+
+      <div class="rv-actions">
+        <button id="rv-obsidian" class="rv-btn rv-btn-secondary" disabled>存 Obsidian</button>
+        <button id="rv-download" class="rv-btn rv-btn-primary" disabled>下载 .md</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="rv-main" class="rv-main" data-layout="split">
+    <section id="rv-summary-pane" class="rv-pane" aria-labelledby="rv-summary-heading">
+      <div class="rv-pane-head">
+        <div class="rv-pane-title">
+          <h2 id="rv-summary-heading">AI 摘要</h2>
+          <span id="rv-summary-pill" class="rv-pill" hidden></span>
+        </div>
+        <div class="rv-pane-actions">
+          <button id="rv-copy-ai" class="rv-chip" hidden disabled>给免费 AI</button>
+          <button id="rv-regenerate" class="rv-chip" hidden disabled>重新总结</button>
+          <button id="rv-copy-summary" class="rv-chip rv-chip-accent" disabled>复制摘要</button>
+        </div>
+      </div>
+      <div class="rv-pane-scroll">
+        <div id="rv-summary" class="rv-prose rv-markdown"></div>
+        <div id="rv-summary-empty" class="rv-empty" hidden>暂无 AI 摘要。</div>
+        <details id="rv-native-summary" class="rv-extra" hidden>
+          <summary>平台已有摘要</summary>
+          <p id="rv-native-summary-text"></p>
+        </details>
+        <details id="rv-native-chapters" class="rv-extra" hidden>
+          <summary>视频章节</summary>
+          <div id="rv-chapters"></div>
+        </details>
+      </div>
+    </section>
+
+    <section id="rv-transcript-pane" class="rv-pane" aria-labelledby="rv-transcript-heading">
+      <div class="rv-pane-head">
+        <div class="rv-pane-title">
+          <h2 id="rv-transcript-heading">完整文字稿</h2>
+          <span id="rv-transcript-tag" class="rv-tag" hidden></span>
+        </div>
+        <div class="rv-pane-actions">
+          <button id="rv-copy-transcript" class="rv-chip rv-chip-accent" disabled>复制全文</button>
+        </div>
+      </div>
+      <div class="rv-pane-scroll">
+        <div id="rv-transcript" class="rv-prose"></div>
+        <div id="rv-transcript-empty" class="rv-empty" hidden>暂无文字稿内容。</div>
+      </div>
+    </section>
+  </main>
+
+  <div id="rv-toast" class="rv-toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="reader-view.js"></script>
+</body>
+</html>

@@ -506,6 +506,13 @@ summary::-webkit-details-marker {
   margin-bottom: 10px;
 }
 
+.reading-nav-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .reading-pills {
   display: inline-flex;
   gap: 4px;
@@ -588,11 +595,33 @@ summary::-webkit-details-marker {
 }
 
 .export-panel {
-  margin: 0 0 14px;
+  margin: 18px 0 6px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 8px 12px;
+}
+
+/* Clickable prose affordance for popup big-screen reader */
+.clickable-prose {
+  position: relative;
+  cursor: pointer;
+  border-radius: 10px;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  transition: background .15s ease;
+}
+
+.clickable-prose:hover {
+  background: rgba(255, 255, 255, .025);
+}
+
+:root[data-theme="light"] .clickable-prose:hover {
+  background: rgba(15, 23, 42, .03);
+}
+
+#native-summary-text {
+  cursor: pointer;
 }
 
 .export-panel > summary {
@@ -917,6 +946,23 @@ input {
   filter: none;
 }
 
+.job-open-reader {
+  background: none;
+  color: var(--accent);
+  padding: 0 11px;
+  font-size: 11px;
+  font-weight: 550;
+  border-radius: 0;
+  border-left: 1px solid var(--line);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.job-open-reader:hover:not(:disabled) {
+  background: var(--accent-soft);
+  filter: none;
+}
+
 .job-delete {
   background: none;
   color: var(--muted);
@@ -1094,6 +1140,61 @@ input {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 12px;
+  margin-bottom: 14px;
+}
+
+.summary-task[data-state="done"],
+.summary-task[data-state="waiting"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0 10px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  margin-bottom: 14px;
+}
+
+.summary-task[data-state="done"] .summary-task-heading,
+.summary-task[data-state="waiting"] .summary-task-heading {
+  gap: 6px;
+}
+
+.summary-task[data-state="done"] .summary-task-heading strong,
+.summary-task[data-state="waiting"] .summary-task-heading strong {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  flex: 0 1 auto;
+}
+
+.summary-task[data-state="done"] .summary-actions,
+.summary-task[data-state="waiting"] .summary-actions {
+  margin-top: 0;
+  gap: 10px;
+}
+
+.summary-task[data-state="done"] #summarize,
+.summary-task[data-state="waiting"] #summarize {
+  background: none;
+  border: 0;
+  padding: 2px 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.summary-task[data-state="done"] #summarize:hover:not(:disabled) {
+  color: var(--ink);
+  filter: none;
+}
+
+#copy-summary {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
 }
 
 .summary-task-heading {

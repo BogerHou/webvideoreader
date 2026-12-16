@@ -156,3 +156,21 @@ test('无连接码时优先通过本机 /api/pair 自动配对，无需 Native M
  assert.equal(p.e['connection-notice'].hidden,true);
  assert.equal(p.nativeCalls.length,1); // only the initial attempt before /api/pair was enabled
 });
+test('点击文字稿、摘要或大屏按钮打开大屏阅读弹窗；摘要风格与配置保持简洁',async()=>{
+ const p=await panel({summaryConfigured:true,native:async message=>({ok:true,windowId:42,message})});
+ p.jobs[A.id]={...A,state:'done',transcript:'一段测试文字稿',summaryState:'done',summary:'## 总结\n精简内容',summaryElapsedSeconds:3};
+ await p.api.readCurrent();await p.settle();
+ assert.equal(p.e['open-reader'].disabled,false);
+ assert.equal(p.e['configure-summary'].hidden,true);
+ assert.equal(p.e['summary-task-detail'].textContent,'');
+ p.e['summary-style'].value='outline';
+ await p.e['summary-style'].onchange();
+ await p.e.summarize.onclick();
+ assert.equal(JSON.parse(p.calls.find(c=>c.path==='/api/summarize').body).style,'outline');
+ p.e.transcript.onclick({});
+ p.e.summary.onclick({});
+ p.e['open-reader'].onclick();
+ const opens=p.nativeCalls.filter(m=>m.type==='open-reader');
+ assert.deepEqual(opens.map(m=>m.view),['transcript','summary','split']);
+ assert.ok(opens.every(m=>m.jobId===A.id));
+});

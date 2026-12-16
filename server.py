@@ -462,28 +462,27 @@ def _sanitize_markdown_export(text: str) -> str:
     return re.sub(r'</?(?:script|iframe|object|embed|style|link|meta|img|svg|a)\b[^>]*>', '', text, flags=re.IGNORECASE)
 
 
-def _auto_export_job(job: dict, target_dir_override: str | None = None) -> Path | None:
-    if target_dir_override is not None:
-        export_dir = str(target_dir_override).strip()
-    else:
+def _export_job_obsidian(job: dict, config: dict | None = None, target_dir_override: str | None = None) -> dict:
+    """Write combined or split (transcript + summary) Markdown files to Obsidian folders."""
+    if config is None:
         try:
             config = load_summary_config()
         except Exception:
-            return None
-        export_dir = (config.get('exportDir') or '').strip()
-    if not export_dir or job.get('state') != 'done' or not job.get('transcript'):
-        return None
-    target_dir = Path(export_dir).expanduser()
-    if not target_dir.is_dir():
-        return None
-    try:
-        raw_title = str(job.get('title') or '视频').replace('\r', ' ').replace('\n', ' ').strip()
-        safe_yaml_title = raw_title.replace('"', '\\"')
-        safe_yaml_author = str(job.get('author') or '未提供').replace('\r', ' ').replace('\n', ' ').replace('"', '\\"')
-        title = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', '_', raw_title).strip('. ')[:40] or '视频'
-        label = media_resolver.PLATFORMS.get(job.get('platform', 'douyin'), {}).get('label', '视频')
-        created_iso = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(job.get('createdAt') or time.time()))
-        lines = [
+            config = {}
+    if job.get('state') != 'done' or not job.get('transcript'):
+        return {'split': False, 'files': []}
+
+    raw_title = str(job.get('title') or '视频').replace('\r', ' ').replace('\n', ' ').strip()
+    safe_yaml_title = raw_title.replace('"', '\\"')
+    safe_yaml_author = str(job.get('author') or '未提供').replace('\r', ' ').replace('\n', ' ').replace('"', '\\"')
+    title = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', '_', raw_title).strip('. ')[:40] or '视频'
+    label = media_resolver.PLATFORMS.get(job.get('platform', 'douyin'), {}).get('label', '视频')
+    created_iso = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(job.get('createdAt') or time.time()))
+    stem = f"{label}-{title}-{job['id']}"
+    has_summary = job.get('summaryState') == 'done' and bool(job.get('summary'))
+
+    def base_header(tags: list[str], note_type: str | None = None, model: str | None = None) -> list[str]:
+        hdr = [
             '---',
             f'title: "{safe_yaml_title}"',
             f'author: "{safe_yaml_author}"',
@@ -491,9 +490,16 @@ def _auto_export_job(job: dict, target_dir_override: str | None = None) -> Path 
             f'source: "{job.get("url") or ""}"',
             f'video_id: "{job.get("id")}"',
             f'created: "{created_iso}"',
-            'tags:',
-            '  - 视频笔记',
-            '  - 影读',
+        ]
+        if note_type:
+            hdr.append(f'type: "{note_type}"')
+        if model:
+            safe_model = str(model).replace('\r', ' ').replace('\n', ' ').replace('"', '\\"')
+            hdr.append(f'model: "{safe_model}"')
+        hdr.append('tags:')
+        for t in tags:
+            hdr.append(f'  - {t}')
+        hdr.extend([
             '---',
             '',
             f'# {raw_title}',
@@ -502,15 +508,69 @@ def _auto_export_job(job: dict, target_dir_override: str | None = None) -> Path 
             f'- 作者：{job.get("author") or "未提供"}',
             f'- 来源：{job.get("url") or ""}',
             f'- 视频编号：{job.get("id")}',
-        ]
-        if job.get('summaryState') == 'done' and job.get('summary'):
-            lines.extend(['', '## AI 全文总结', '', _sanitize_markdown_export(job['summary'])])
-        lines.extend(['', '## 完整文字稿', '', job['transcript'], ''])
-        out_path = target_dir / f"{label}-{title}-{job['id']}.md"
-        write_private_text(out_path, '\n'.join(lines))
-        return out_path
-    except OSError:
-        return None
+        ])
+        return hdr
+
+    split_mode = target_dir_override is None and bool(config.get('exportSplit'))
+    if not split_mode:
+        export_dir = str(target_dir_override).strip() if target_dir_override is not None else (config.get('exportDir') or '').strip()
+        if not export_dir:
+            return {'split': False, 'files': []}
+        target_dir = Path(export_dir).expanduser()
+        if not target_dir.is_dir():
+            return {'split': False, 'files': []}
+        try:
+            lines = base_header(['视频笔记', '影读'])
+            if has_summary:
+                lines.extend(['', '## AI 全文总结', '', _sanitize_markdown_export(job['summary'])])
+            lines.extend(['', '## 完整文字稿', '', job['transcript'], ''])
+            out_path = target_dir / f'{stem}.md'
+            write_private_text(out_path, '\n'.join(lines))
+            return {'split': False, 'files': [{'kind': 'combined', 'path': str(out_path), 'filename': out_path.name}]}
+        except OSError:
+            return {'split': False, 'files': []}
+
+    transcript_dir = (config.get('exportTranscriptDir') or config.get('exportDir') or '').strip()
+    summary_dir = (config.get('exportSummaryDir') or config.get('exportDir') or '').strip()
+    transcript_stem = f'{stem}-文字稿'
+    summary_stem = f'{stem}-摘要'
+    files = []
+
+    if transcript_dir:
+        t_dir = Path(transcript_dir).expanduser()
+        if t_dir.is_dir():
+            try:
+                t_lines = base_header(['视频文稿', '影读'], note_type='transcript')
+                if has_summary and summary_dir:
+                    t_lines.append(f'- AI 摘要：[[{summary_stem}]]')
+                t_lines.extend(['', '## 完整文字稿', '', job['transcript'], ''])
+                t_path = t_dir / f'{transcript_stem}.md'
+                write_private_text(t_path, '\n'.join(t_lines))
+                files.append({'kind': 'transcript', 'path': str(t_path), 'filename': t_path.name})
+            except OSError:
+                pass
+
+    if summary_dir and has_summary:
+        s_dir = Path(summary_dir).expanduser()
+        if s_dir.is_dir():
+            try:
+                s_lines = base_header(['视频摘要', '影读'], note_type='summary', model=job.get('summaryModel') or '')
+                if transcript_dir:
+                    s_lines.append(f'- 完整文稿：[[{transcript_stem}]]')
+                s_lines.extend(['', '## AI 全文总结', '', _sanitize_markdown_export(job['summary']), ''])
+                s_path = s_dir / f'{summary_stem}.md'
+                write_private_text(s_path, '\n'.join(s_lines))
+                files.append({'kind': 'summary', 'path': str(s_path), 'filename': s_path.name})
+            except OSError:
+                pass
+
+    return {'split': True, 'files': files}
+
+
+def _auto_export_job(job: dict, target_dir_override: str | None = None) -> Path | None:
+    res = _export_job_obsidian(job, target_dir_override=target_dir_override)
+    files = res.get('files') or []
+    return Path(files[0]['path']) if files else None
 
 
 def _should_use_baocut_cli() -> bool:
@@ -831,6 +891,9 @@ def load_summary_config() -> dict:
             'apiKey': os.environ.get('SUMMARY_API_KEY', ''),
             'allowChunkedSummary': False,
             'exportDir': '',
+            'exportSplit': False,
+            'exportTranscriptDir': '',
+            'exportSummaryDir': '',
             'revision': 'environment',
             'source': 'environment',
         }
@@ -861,10 +924,25 @@ def public_summary_config(config=None) -> dict:
             'model': '',
             'allowChunkedSummary': False,
             'exportDir': '',
+            'exportSplit': False,
+            'exportTranscriptDir': '',
+            'exportSummaryDir': '',
             'revision': '',
             'source': 'local',
         }.items()
     } | {'hasKey': bool(c.get('apiKey')), 'configured': configured}
+
+
+def _validate_optional_dir(raw_value, label: str) -> str:
+    value = str(raw_value or '').strip()
+    if not value:
+        return ''
+    if len(value) > 1024 or re.search(r'[\x00-\x1f\x7f]', value):
+        raise ValueError(f'{label}路径无效。')
+    p = Path(value).expanduser()
+    if not p.is_dir():
+        raise ValueError(f'{label}不存在，请先创建目录或清空该项。')
+    return str(p.resolve())
 
 
 def prepare_summary_config(data: dict) -> dict:
@@ -889,14 +967,12 @@ def prepare_summary_config(data: dict) -> dict:
             raise ValueError('接口地址已改变，请重新填写 API Key；旧密钥不会发送给新地址。')
         key = old['apiKey']
 
-    export_dir = str(data.get('exportDir') or '').strip()
-    if export_dir:
-        if len(export_dir) > 1024 or re.search(r'[\x00-\x1f\x7f]', export_dir):
-            raise ValueError('导出目录路径无效。')
-        p = Path(export_dir).expanduser()
-        if not p.is_dir():
-            raise ValueError('导出目录不存在，请先创建目录或清空该项。')
-        export_dir = str(p.resolve())
+    export_dir = _validate_optional_dir(data.get('exportDir', old.get('exportDir', '')) if 'exportDir' in data else old.get('exportDir', ''), '导出目录')
+    export_split = bool(data.get('exportSplit', old.get('exportSplit', False)))
+    raw_t_dir = data.get('exportTranscriptDir', '') if 'exportTranscriptDir' in data else old.get('exportTranscriptDir', '')
+    raw_s_dir = data.get('exportSummaryDir', '') if 'exportSummaryDir' in data else old.get('exportSummaryDir', '')
+    export_transcript_dir = _validate_optional_dir(raw_t_dir, '文字稿导出目录')
+    export_summary_dir = _validate_optional_dir(raw_s_dir, '摘要导出目录')
 
     result = {
         'enabled': data['enabled'],
@@ -906,6 +982,9 @@ def prepare_summary_config(data: dict) -> dict:
         'apiKey': key.strip(),
         'allowChunkedSummary': bool(data.get('allowChunkedSummary', old.get('allowChunkedSummary', False))),
         'exportDir': export_dir,
+        'exportSplit': export_split,
+        'exportTranscriptDir': export_transcript_dir,
+        'exportSummaryDir': export_summary_dir,
         'revision': secrets.token_urlsafe(18),
     }
     if result['enabled']:
@@ -1694,16 +1773,42 @@ class Handler(BaseHTTPRequestHandler):
                 if job_copy.get('state') != 'done' or not job_copy.get('transcript'):
                     raise ValueError('请先完成文字稿后再导出到 Obsidian。')
                 target_dir = data.get('dir')
-                if target_dir is None:
-                    target_dir = (load_summary_config().get('exportDir') or '').strip()
-                if not target_dir:
-                    raise ValueError('尚未设置导出文件夹，请在设置中点击“选择文件夹…”或选择 Obsidian 库。')
-                if not Path(str(target_dir)).expanduser().is_dir():
-                    raise ValueError('导出文件夹不存在，请在设置中重新选择。')
-                out_path = _auto_export_job(job_copy, target_dir_override=str(target_dir))
-                if not out_path:
+                if target_dir is not None:
+                    if not str(target_dir).strip():
+                        raise ValueError('尚未设置导出文件夹，请在设置中点击“选择文件夹…”或选择 Obsidian 库。')
+                    if not Path(str(target_dir)).expanduser().is_dir():
+                        raise ValueError('导出文件夹不存在，请在设置中重新选择。')
+                    res = _export_job_obsidian(job_copy, target_dir_override=str(target_dir))
+                else:
+                    config = load_summary_config()
+                    if config.get('exportSplit'):
+                        t_dir = (config.get('exportTranscriptDir') or config.get('exportDir') or '').strip()
+                        s_dir = (config.get('exportSummaryDir') or config.get('exportDir') or '').strip()
+                        if not t_dir and not s_dir:
+                            raise ValueError('尚未设置导出文件夹，请在设置中分别选择文字稿或摘要保存位置。')
+                        for d_label, d_val in (('文字稿文件夹', t_dir), ('摘要文件夹', s_dir)):
+                            if d_val and not Path(d_val).expanduser().is_dir():
+                                raise ValueError(f'{d_label}不存在，请在设置中重新选择。')
+                        res = _export_job_obsidian(job_copy, config=config)
+                        if not res.get('files'):
+                            raise ValueError('当前仅配置了摘要文件夹，但 AI 摘要尚未生成。')
+                    else:
+                        single_dir = (config.get('exportDir') or '').strip()
+                        if not single_dir:
+                            raise ValueError('尚未设置导出文件夹，请在设置中点击“选择文件夹…”或选择 Obsidian 库。')
+                        if not Path(single_dir).expanduser().is_dir():
+                            raise ValueError('导出文件夹不存在，请在设置中重新选择。')
+                        res = _export_job_obsidian(job_copy, config=config)
+                files = res.get('files') or []
+                if not files:
                     raise ValueError('写入 Obsidian 文件失败，请检查文件夹权限。')
-                self.send_json(200, {'ok': True, 'path': str(out_path), 'filename': out_path.name})
+                self.send_json(200, {
+                    'ok': True,
+                    'split': bool(res.get('split')),
+                    'files': files,
+                    'path': files[0]['path'],
+                    'filename': files[0]['filename'],
+                })
             elif req_path.startswith('/api/jobs/') and req_path.endswith('/cancel'):
                 job_id = req_path[len('/api/jobs/'):-len('/cancel')]
                 try:

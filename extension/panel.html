@@ -147,13 +147,32 @@
         </label>
 
         <div class="field">
-          <label for="export-dir">Obsidian / 本地自动导出文件夹</label>
+          <label class="setting-row toggle-row" for="export-split">
+            文稿与摘要分文件夹保存
+            <input id="export-split" type="checkbox">
+          </label>
           <div id="obsidian-vaults" class="vault-pills" hidden></div>
-          <div class="folder-picker-row">
-            <input id="export-dir" type="text" placeholder="点击右侧选择文件夹，或点击上方 Obsidian 库" spellcheck="false" aria-describedby="export-dir-help">
-            <button id="pick-export-dir" type="button" class="secondary compact-btn">选择文件夹…</button>
+          <div id="export-single-fields">
+            <label for="export-dir">Obsidian / 本地自动导出文件夹</label>
+            <div class="folder-picker-row">
+              <input id="export-dir" type="text" placeholder="点击右侧选择文件夹，或点击上方 Obsidian 库" spellcheck="false" aria-describedby="export-dir-help">
+              <button id="pick-export-dir" type="button" class="secondary compact-btn">选择文件夹…</button>
+            </div>
+            <span id="export-dir-help" class="field-help">选定目录后，每次文字稿或总结完成会自动写入带 YAML 属性的 Obsidian Markdown 笔记。</span>
           </div>
-          <span id="export-dir-help" class="field-help">选定目录后，每次文字稿或总结完成会自动写入带 YAML 属性的 Obsidian Markdown 笔记。</span>
+          <div id="export-split-fields" hidden>
+            <label class="sub-field-label" for="export-transcript-dir">文字稿文件夹</label>
+            <div class="folder-picker-row">
+              <input id="export-transcript-dir" type="text" placeholder="选择保存完整文字稿的文件夹" spellcheck="false">
+              <button id="pick-export-transcript-dir" type="button" class="secondary compact-btn">选择…</button>
+            </div>
+            <label class="sub-field-label" for="export-summary-dir">AI 摘要文件夹</label>
+            <div class="folder-picker-row">
+              <input id="export-summary-dir" type="text" placeholder="选择保存 AI 摘要的文件夹" spellcheck="false">
+              <button id="pick-export-summary-dir" type="button" class="secondary compact-btn">选择…</button>
+            </div>
+            <span class="field-help">开启后，文字稿与 AI 摘要将分别保存为两个文件，并自动添加 Obsidian 双向链接 [[...]]。</span>
+          </div>
         </div>
 
         <div class="config-actions">

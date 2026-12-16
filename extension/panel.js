@@ -1182,11 +1182,15 @@ if ($('sync-obsidian')) {
     btn.disabled = true;
     try {
       const res = await request('/api/jobs/' + encodeURIComponent(v.id) + '/export-obsidian', {});
-      status(`已保存到 Obsidian：${res.filename}`);
+      if (res.split && res.files?.length === 2) {
+        status('已分别保存到 Obsidian（文字稿 + 摘要）');
+      } else {
+        status(`已保存到 Obsidian：${res.filename}`);
+      }
     } catch (e) {
       if (/尚未设置导出文件夹/.test(e.message || '')) {
         navigate('settings');
-        $('export-dir')?.scrollIntoView({block: 'center'});
+        ($('export-split')?.checked ? $('export-split-fields') : $('export-dir'))?.scrollIntoView({block: 'center'});
         configStatus('请先选择 Obsidian 或本地导出文件夹，再点击保存配置。', true);
       } else {
         status(e.message, true);
@@ -1323,6 +1327,28 @@ function configStatus(text, error = false) {
   $('summary-config-status').classList.toggle('error', error);
 }
 
+let lastFocusedExportInput = 'export-transcript-dir';
+
+function syncExportSplitVisibility() {
+  const split = $('export-split')?.checked === true;
+  if ($('export-single-fields')) $('export-single-fields').hidden = split;
+  if ($('export-split-fields')) $('export-split-fields').hidden = !split;
+}
+
+if ($('export-split')) {
+  $('export-split').onchange = () => {
+    syncExportSplitVisibility();
+    configDirty = true;
+    configStatus('有未保存的更改');
+  };
+}
+if ($('export-transcript-dir')) {
+  $('export-transcript-dir').onfocus = () => { lastFocusedExportInput = 'export-transcript-dir'; };
+}
+if ($('export-summary-dir')) {
+  $('export-summary-dir').onfocus = () => { lastFocusedExportInput = 'export-summary-dir'; };
+}
+
 function fillSummarySettings(c) {
   summaryConfig = c;
   configDirty = false;
@@ -1336,7 +1362,11 @@ function fillSummarySettings(c) {
   $('key-hint').textContent = c.hasKey ? '密钥已保存在本机。更改接口地址时需重新填写。' : '只保存在这台电脑的本机服务中。';
   $('clear-summary-key').hidden = !c.hasKey;
   if ($('summary-chunked')) $('summary-chunked').checked = !!c.allowChunkedSummary;
+  if ($('export-split')) $('export-split').checked = !!c.exportSplit;
   if ($('export-dir')) $('export-dir').value = c.exportDir || '';
+  if ($('export-transcript-dir')) $('export-transcript-dir').value = c.exportTranscriptDir || '';
+  if ($('export-summary-dir')) $('export-summary-dir').value = c.exportSummaryDir || '';
+  syncExportSplitVisibility();
 }
 
 async function loadObsidianVaults() {
@@ -1365,9 +1395,11 @@ async function loadObsidianVaults() {
         pill.textContent = opt.label;
         pill.title = opt.dir;
         pill.onclick = () => {
-          $('export-dir').value = opt.dir;
+          const isSplit = $('export-split')?.checked === true;
+          const targetId = isSplit ? lastFocusedExportInput : 'export-dir';
+          if ($(targetId)) $(targetId).value = opt.dir;
           configDirty = true;
-          configStatus('已填入 Obsidian 目录，请点击“保存配置”生效。');
+          configStatus(`已填入${isSplit ? (targetId === 'export-summary-dir' ? '摘要' : '文字稿') : ''}目录，请点击“保存配置”生效。`);
         };
         container.append(pill);
       }
@@ -1387,15 +1419,17 @@ async function loadSummarySettings() {
   }
 }
 
-if ($('pick-export-dir')) {
-  $('pick-export-dir').onclick = async () => {
+function bindFolderPicker(btnId, inputId) {
+  const btn = $(btnId);
+  if (!btn) return;
+  btn.onclick = async () => {
     if (!token || configBusy) return;
-    $('pick-export-dir').disabled = true;
+    btn.disabled = true;
     configStatus('正在打开系统文件夹选择器…');
     try {
       const res = await request('/api/pick-folder', {}, 125000);
       if (res?.ok && res.path) {
-        $('export-dir').value = res.path;
+        if ($(inputId)) $(inputId).value = res.path;
         configDirty = true;
         configStatus('已选择文件夹，请点击“保存配置”生效。');
       } else if (res?.cancelled) {
@@ -1406,10 +1440,14 @@ if ($('pick-export-dir')) {
     } catch (e) {
       configStatus(e.message, true);
     } finally {
-      $('pick-export-dir').disabled = false;
+      btn.disabled = false;
     }
   };
 }
+
+bindFolderPicker('pick-export-dir', 'export-dir');
+bindFolderPicker('pick-export-transcript-dir', 'export-transcript-dir');
+bindFolderPicker('pick-export-summary-dir', 'export-summary-dir');
 
 function draftSummarySettings() {
   return {
@@ -1419,7 +1457,10 @@ function draftSummarySettings() {
     model: $('summary-model').value.trim(),
     apiKey: $('summary-key').value.trim(),
     allowChunkedSummary: $('summary-chunked')?.checked === true,
+    exportSplit: $('export-split')?.checked === true,
     exportDir: $('export-dir')?.value?.trim() || '',
+    exportTranscriptDir: $('export-transcript-dir')?.value?.trim() || '',
+    exportSummaryDir: $('export-summary-dir')?.value?.trim() || '',
   };
 }
 

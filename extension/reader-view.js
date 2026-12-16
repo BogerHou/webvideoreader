@@ -579,7 +579,11 @@ $('rv-obsidian').onclick = async () => {
   $('rv-obsidian').disabled = true;
   try {
     const res = await apiRequest('/api/jobs/' + encodeURIComponent(currentJob.id) + '/export-obsidian', {});
-    showToast(`已保存到 Obsidian：${res.filename}`);
+    if (res.split && res.files?.length === 2) {
+      showToast('已分别保存到 Obsidian（文字稿 + 摘要）');
+    } else {
+      showToast(`已保存到 Obsidian：${res.filename}`);
+    }
   } catch (e) {
     showToast(e.message || '导出到 Obsidian 失败', true);
   } finally {
@@ -604,4 +608,30 @@ $('rv-download').onclick = () => {
   }
 };
 
+function setupAutoHideScrollbars() {
+  for (const el of document.querySelectorAll('.rv-pane-scroll')) {
+    let hideTimer = null;
+    let pressing = false;
+    const show = () => {
+      el.classList.add('is-scrolling');
+      clearTimeout(hideTimer);
+      if (!pressing) {
+        hideTimer = setTimeout(() => el.classList.remove('is-scrolling'), 900);
+      }
+    };
+    el.addEventListener('scroll', show, {passive: true});
+    el.addEventListener('pointerdown', () => {
+      pressing = true;
+      show();
+    });
+    window.addEventListener('pointerup', () => {
+      if (!pressing) return;
+      pressing = false;
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => el.classList.remove('is-scrolling'), 900);
+    });
+  }
+}
+
 void init();
+setupAutoHideScrollbars();

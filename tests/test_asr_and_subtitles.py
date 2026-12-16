@@ -470,6 +470,41 @@ class V08ServerTests(unittest.TestCase):
         self.assertNotIn('https://evil.test/px.png', exported_text)
         self.assertIn('[00:00] 完整正文内容。', exported_text)
 
+        # Split Obsidian export saves transcript and summary into two separate folders
+        transcript_dir = vault / 'Transcripts'
+        summary_dir = vault / 'Summaries'
+        transcript_dir.mkdir()
+        summary_dir.mkdir()
+        saved_cfg = server.save_summary_config({
+            'enabled': False,
+            'provider': 'local',
+            'apiUrl': 'http://127.0.0.1:11434/v1',
+            'model': 'qwen2.5',
+            'apiKey': '',
+            'exportSplit': True,
+            'exportDir': str(clippings),
+            'exportTranscriptDir': str(transcript_dir),
+            'exportSummaryDir': str(summary_dir),
+        })
+        self.assertTrue(saved_cfg['exportSplit'])
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request('POST', f'/api/jobs/{jid}/export-obsidian', body='{}', headers={'X-Douyin-Reader-Token': 'v08-test-token'})
+        r = c.getresponse()
+        split_res = json.loads(r.read())
+        c.close()
+        self.assertEqual(r.status, 200)
+        self.assertTrue(split_res['split'])
+        self.assertEqual(len(split_res['files']), 2)
+        t_file = Path(split_res['files'][0]['path'])
+        s_file = Path(split_res['files'][1]['path'])
+        self.assertEqual(t_file.parent.resolve(), transcript_dir.resolve())
+        self.assertEqual(s_file.parent.resolve(), summary_dir.resolve())
+        self.assertIn(f'[[{s_file.stem}]]', t_file.read_text())
+        self.assertNotIn('## AI 全文总结', t_file.read_text())
+        self.assertIn(f'[[{t_file.stem}]]', s_file.read_text())
+        self.assertIn('## AI 全文总结', s_file.read_text())
+        self.assertNotIn('## 完整文字稿', s_file.read_text())
+
         # Folder picker endpoint (selected & cancelled)
         with patch.object(server.subprocess, 'run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 0, 'stdout': str(clippings) + '\n', 'stderr': ''})()

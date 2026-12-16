@@ -1,0 +1,9 @@
+[project]
+name = "webvideoreader"
+version = "0.8.0"
+description = "Local video transcript and AI summary Chrome extension with subtitle-first, yt-dlp, and MLX Apple Silicon ASR."
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "mlx-audio",
+    "soundfile",
+]

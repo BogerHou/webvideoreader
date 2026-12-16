@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "视频文字稿",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "minimum_chrome_version": "116",
-  "description": "自动跟随抖音与哔哩哔哩视频，在本机生成文字稿和 AI 全文总结，支持导出。",
+  "description": "自动跟随抖音、B 站与 YouTube 视频，字幕优先、本机 MLX 流式转写与 AI 总结。",
   "permissions": [
     "activeTab",
     "scripting",
@@ -14,6 +14,7 @@
   "host_permissions": [
     "https://www.douyin.com/*",
     "https://www.bilibili.com/*",
+    "https://www.youtube.com/*",
     "http://127.0.0.1:8765/*"
   ],
   "action": {

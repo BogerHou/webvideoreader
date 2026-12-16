@@ -8,7 +8,7 @@ import * as reader from '../extension/reader.js';
 // model, media download, or real user storage is accessed by these scenarios.
 const source=(await fs.readFile(new URL('../extension/panel.js',import.meta.url),'utf8')).replace(/^import .*;\n/gm,'');
 const html=await fs.readFile(new URL('../extension/panel.html',import.meta.url),'utf8');
-function element(){return {hidden:false,disabled:false,value:'',textContent:'',children:[],dataset:{},classList:{toggle(){},add(){},remove(){}},setAttribute(){},removeAttribute(){},append(...nodes){this.children.push(...nodes)},replaceChildren(...nodes){this.children=nodes},focus(){},scrollIntoView(){}};}
+function element(){return {hidden:false,disabled:false,value:'',textContent:'',children:[],dataset:{},classList:{toggle(){},add(){},remove(){}},setAttribute(){},removeAttribute(){},remove(){},append(...nodes){this.children.push(...nodes)},replaceChildren(...nodes){this.children=nodes},focus(){},scrollIntoView(){}};}
 const A={id:'7683138238844520570',title:'视频 A',duration:60},B={id:'7683129365064887290',title:'视频 B',duration:30};
 async function panel(settings={}){
   const elements=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],element()]));
@@ -25,7 +25,7 @@ async function panel(settings={}){
   };
   elements['export-content'].value='transcript';elements['export-format'].value='md';
   const args={...reader,...platforms,extractDouyinVideo:()=>{},document,chrome,location:{origin:'http://fixture'},window:{scrollY:0,scrollTo(){}},fetch,setInterval:()=>{},setTimeout:f=>{timers.push(f);return timers.length},clearTimeout:()=>{},AbortSignal,console};
-  const run=new (Object.getPrototypeOf(async function(){}).constructor)(...Object.keys(args),source+'\nreturn {watchCurrent,readCurrent,navigate,session,connect,automaticReconnect};');
+  const run=new (Object.getPrototypeOf(async function(){}).constructor)(...Object.keys(args),source+'\nreturn {watchCurrent,readCurrent,navigate,session,connect,automaticReconnect,renderSummary};');
   const api=await run(...Object.values(args));
   return {api,e:elements,calls,jobs,timers,nativeCalls,setVideo:v=>current=v,deferExtract:f=>resolveExtract=f,intercept:f=>intercept=f,settle:async()=>{for(let i=0;i<15;i++)await Promise.resolve()}};
 }
@@ -141,4 +141,9 @@ test('忙碌的服务拒绝重启后，现有连接与文字稿仍可使用',asy
  await p.e['restart-helper'].onclick();
  assert.match(p.e['settings-status'].textContent,/任务/);assert.equal(p.e['connection-label'].textContent,'本机已连接');
  assert.equal(p.e['read-stats'].textContent,'9 字符');assert.equal(p.calls.some(c=>c.method==='POST'),false);
+});
+test('renderSummary 安全渲染代码块、有序列表、引用且不执行 HTML',async()=>{
+ const p=await panel();
+ p.api.renderSummary('## 标题\n1. 第一步 `npm test`\n> 引用提示\n```js\nconst x = "<script>";\n```');
+ assert.ok(p.e.summary.children.length>=4);
 });

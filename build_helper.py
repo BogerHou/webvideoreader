@@ -20,12 +20,14 @@ if not python.exists():
     subprocess.run([str(python), '-m', 'pip', 'install', '-r', str(ROOT/'native/requirements-build.txt')], check=True)
 # The extension snapshot is a strict allowlist, excluding any local cache.
 assets = WORK / 'assets/extension'
+if assets.exists():
+    shutil.rmtree(assets)
 assets.mkdir(parents=True, exist_ok=True)
-for name in ['manifest.json', 'background.js', 'connection.js', 'panel.html', 'panel.css', 'panel.js', 'extract.js', 'reader.js', 'bilibili.js', 'platforms.js']:
+for name in ['manifest.json', 'background.js', 'connection.js', 'panel.html', 'panel.css', 'panel.js', 'extract.js', 'reader.js', 'bilibili.js', 'youtube.js', 'platforms.js']:
     shutil.copy2(ROOT/'extension'/name, assets/name)
 spec = WORK / 'ReaderEngine.spec'
 spec.write_text(f"""a = Analysis([{str(ROOT/'helper_engine.py')!r}], pathex=[{str(ROOT)!r}], binaries=[],
-    datas=[({str(assets)!r}, 'extension')], hiddenimports=['server', 'certifi'])
+    datas=[({str(assets)!r}, 'extension')], hiddenimports=['server', 'asr_engine', 'media_resolver', 'certifi'])
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='ReaderEngine', console=True, upx=False)
 coll = COLLECT(exe, a.binaries, a.datas, name='ReaderEngine', upx=False)

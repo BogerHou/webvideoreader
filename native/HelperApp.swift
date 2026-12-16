@@ -61,7 +61,8 @@ final class HelperApp: NSObject, NSApplicationDelegate {
         advancedActions.addArrangedSubview(button("选择旧项目迁入…", #selector(chooseProject)))
         uninstallButton = button("停用并卸载连接…", #selector(uninstall)); advancedActions.addArrangedSubview(uninstallButton)
         stack.addArrangedSubview(advancedActions)
-        let foot = NSTextField(wrappingLabelWithString: "关闭此窗口不影响后台任务。停用助手会保留稿件和模型配置。\n版本 0.7.0 · 语音识别使用本机 BaoCut，AI 总结使用你配置的接口。")
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.8.0"
+        let foot = NSTextField(wrappingLabelWithString: "关闭此窗口不影响后台任务。停用助手会保留稿件和模型配置。\n版本 \(appVersion) · 语音识别使用本机 MLX/BaoCut，AI 总结使用你配置的接口。")
         foot.font = .systemFont(ofSize: 11); foot.textColor = .tertiaryLabelColor
         stack.addArrangedSubview(foot); foot.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -91,8 +92,13 @@ final class HelperApp: NSObject, NSApplicationDelegate {
             } catch { result = ["ok": false, "error": "无法启动助手组件，请重新安装应用。"] }
             let response = result
             DispatchQueue.main.async {
-                self.busy = false; self.installButton.isEnabled = true; self.restartButton.isEnabled = true; self.uninstallButton.isEnabled = true
+                self.busy = false; self.installButton.isEnabled = true
                 if response["ok"] as? Bool != true {
+                    let installed = self.latest["installed"] as? Bool == true
+                    let running = self.latest["running"] as? Bool == true
+                    let isBusy = self.latest["busy"] as? Bool == true
+                    self.restartButton.isEnabled = running && !isBusy
+                    self.uninstallButton.isEnabled = installed
                     self.message.stringValue = response["error"] as? String ?? "操作失败，请重试。"
                     self.message.textColor = .systemRed
                     self.titleLabel.stringValue = "需要处理连接问题"; self.titleLabel.textColor = .systemOrange
@@ -128,8 +134,12 @@ final class HelperApp: NSObject, NSApplicationDelegate {
                     NSWorkspace.shared.activateFileViewerSelecting([target]); return
                 }
                 try FileManager.default.copyItem(at: app, to: target)
-                NSWorkspace.shared.openApplication(at: target, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
-                NSApp.terminate(nil)
+                NSWorkspace.shared.openApplication(at: target, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                    DispatchQueue.main.async {
+                        if error == nil { NSApp.terminate(nil) }
+                        else { self.message.stringValue = "已复制到应用程序，请手动从“应用程序”打开助手。" }
+                    }
+                }
             } catch { message.stringValue = "未能复制到应用程序。请在 Finder 中将助手拖入“应用程序”后重新打开。" }
             return
         }

@@ -90,3 +90,17 @@ test('B 站在后台新建同一分 P 详情文档取得新音轨，不使用当
 test('B 站详情回到了 P1 或用户已切到其他 P 时拒绝错误归属',async()=>{
  for(const options of [{wrongPart:true},{switched:true}]){const f=biliFixture(options);await assert.rejects(background.startTranscription(f.api,{sourceTabId:11,id:f.current.id},f.fetcher,f.timing),/编号|切换/);assert.equal(f.calls.posted.length,0);}
 });
+test('拒绝 MAIN 世界伪造跨平台详情页跳转，支持 YouTube 字幕直接提交而不开临时页',async()=>{
+ const fake=browserFixture();
+ fake.api.scripting.executeScript=async()=>[{result:{id,platform:'bilibili',bvid:'BV1AwbV6nEaF',part:1,audioSources:[]}}];
+ await assert.rejects(background.startTranscription(fake.api,{sourceTabId:11,id},fake.fetcher,fake.timing),/平台/);
+ assert.equal(fake.calls.created.length,0);
+
+ const yt=browserFixture();const yid='yt_dQw4w9WgXcQ';
+ yt.api.tabs.get=async()=>({id:11,url:'https://www.youtube.com/watch?v=dQw4w9WgXcQ'});
+ yt.api.scripting.executeScript=async()=>[{result:{id:yid,platform:'youtube',title:'YT',duration:60,subtitles:[{start:0,end:2,text:'足够长的字幕内容用于直接提交'}]}}];
+ const ytFetcher=async(url,options)=>{yt.calls.posted.push({url,options});return {ok:true,json:async()=>({id:yid,state:'done'})};};
+ const job=await background.startTranscription(yt.api,{sourceTabId:11,id:yid,preferSubtitles:true},ytFetcher,yt.timing);
+ assert.equal(job.id,yid);assert.equal(yt.calls.created.length,0);
+ assert.equal(JSON.parse(yt.calls.posted[0].options.body).video.subtitles.length,1);
+});

@@ -14,3 +14,10 @@ test('拒绝非抖音网页',()=>assert.throws(()=>run({host:'example.com'}),/�
 test('详情路由优先于背景推荐流，不能读取被详情遮挡的视频',()=>{const out=run({active:element(makeItem('7682056195934358827'),true),pathname:`/video/${id}`,roots:[element(makeItem())]});assert.equal(out.id,id);});
 test('无独立音轨时仅返回同一视频的官方播放源',()=>{const item=makeItem();item.video.bitRateAudioList=[];item.video.playAddr=[{src:'https://v26-web.douyinvod.com/current.mp4'},{src:'https://www.douyin.com/play?uifid=secret'},{src:'https://v26-web.douyinvod.com:8443/no'}];const out=run({active:element(item,true)});assert.equal(out.videoSources.length,1);assert.equal(out.videoSources[0].url,'https://v26-web.douyinvod.com/current.mp4');});
 test('预加载对象不匹配时失败，不任意选择一个媒体源',()=>{const active=element(makeItem('7682056195934358827'),true);active.getAttribute=()=>id;assert.throws(()=>run({active}),/尚未加载/);});
+test('拒绝图文笔记、降权 prime CDN 并支持 safe=true 结构化错误',()=>{
+  const note=makeItem();note.awemeType=68;assert.throws(()=>run({active:element(note,true)}),/图文/);
+  const safeErr=vm.runInNewContext(`(${extractDouyinVideo.toString()})(false, true)`,{location:{hostname:'www.douyin.com',pathname:'/'},document:{querySelector:()=>null,querySelectorAll:()=>[]},URL,URLSearchParams});
+  assert.match(safeErr.__extractError,/图文暂不支持/);
+  const item=makeItem();item.video.bitRateAudioList=[{mediaType:'audio',bitrate:48,urlList:['https://v26-web-prime.douyinvod.com/a','https://v26-web.douyinvod.com/b']}];
+  const out=run({active:element(item,true)});assert.equal(out.audioSources[0].url,'https://v26-web.douyinvod.com/b');
+});

@@ -1,4 +1,47 @@
-# 视频文字稿 · 抖音与哔哩哔哩 Chrome 扩展
+# 视频文字稿 · 抖音 / B 站 / YouTube Chrome 扩展（v0.8.0）
+
+在电脑 Chrome 浏览 **抖音、哔哩哔哩（普通 BV 与分 P）或 YouTube** 时，侧栏自动跟随当前视频，采用 **字幕优先 + 本机 MLX 流式语音识别 + 免费/自定义 AI 总结** 的全链路免费自用架构。
+
+## v0.8.0 核心升级（方案 C）
+
+1. **字幕优先（零下载、秒级出稿）**：
+   - **YouTube**（`/watch`、`/shorts`）与 **B 站** 优先直接读取页面官方/AI 字幕；若命中字幕，秒级完成全文并自动触发总结，无需下载音轨或运行语音识别。
+   - 后端集成 `yt-dlp`（[media_resolver.py](media_resolver.py)），支持 B 站稍后再看（`/list/watchlater`）、播单及任意网页视频链接探测与字幕/音轨拉取。
+2. **本机 MLX 流式语音识别（摆脱外部 BaoCut 依赖）**：
+   - [asr_engine.py](asr_engine.py) 基于 Apple Silicon **`mlx-audio`**（Python 3.12 `.venv`），直接复用本机已缓存的 **`Qwen3-ASR-0.6B-MLX-4bit` / `1.7B-MLX-8bit`** 模型，按静音点切分 30–45 秒分段逐段识别并通过 **SSE（`/api/jobs/<id>/stream`）** 实时流式推入侧栏。
+   - 支持语言选择（自动 / 中文 / 英文 / 日文 / 粤语）、任务取消（`POST /api/jobs/<id>/cancel`）、空闲 10 分钟自动卸载显存模型，并在转写完成后自动清理临时 `.m4a` 音频。
+3. **0 元总结工作流与阅读增强**：
+   - 新增 **「复制给免费 AI」** 一键复制（含结构化提示词与全文），零 API Key 也可直接粘贴到网页版 DeepSeek / 豆包 / Gemini。
+   - **设置 → 全文总结** 新增 **本机免费模型（Ollama / MLX-LM）** 预设（默认 `http://127.0.0.1:11434/v1`，免 Key 且自动绕过系统代理）。
+   - 支持 **重新总结**（`force`）、总结风格切换（详细 / 精简 / 大纲）、流式输出、**超 4.5 万字分段汇总（Map-Reduce）** 以及可选 **自动导出到 Obsidian / 本地文件夹**。
+   - 点击文字稿或章节中的 `[MM:SS]` 时间戳可直接跳转到原网页视频对应进度；资料库支持按平台筛选、删除单条任务与缓存。
+4. **安全性与稳定性加固**：
+   - `MAIN` 世界脚本支持 `safe` 结构化错误返回，不再向宿主页面抛未捕获异常；校验后台开页平台/编号与外链白名单；校验 HTTP `Host` 头防 DNS Rebinding；所有任务、配置、日志以 `0600` 权限原子落盘。
+
+## 快速启动（自用开发模式）
+
+1. 首次准备 Python 3.12 环境与依赖（已完成时可跳过）：
+   ```sh
+   uv venv --python 3.12 .venv
+   uv pip install --python .venv/bin/python mlx-audio soundfile
+   ```
+2. 双击 **`启动本地服务.command`**（或在终端运行 `.venv/bin/python server.py --copy-token`），连接码会自动复制到剪贴板。
+3. 在 Chrome 扩展管理页加载本项目的 `extension` 文件夹，打开侧栏 **设置 → 手动连接本地服务** 粘贴连接码即可。
+
+> 注：原有的 **视频文字稿助手.app**（Native Messaging 自动连接）继续兼容，如需更新本地安装包可重新运行 `python3 -B build_helper.py` 与 `python3 -B build_release.py`。
+
+## 开发检查
+
+```sh
+node --test tests/*.test.js
+.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
+```
+
+以下保留 0.7.0 版本的历史说明与验收记录。
+
+---
+
+# 视频文字稿 · 抖音与哔哩哔哩 Chrome 扩展（0.7.0 历史记录）
 
 在电脑 Chrome 浏览抖音或哔哩哔哩时，侧栏自动跟随当前视频，在本机生成文字稿，并使用已配置的模型自动生成详细总结。当前版本 **0.7.0**。支持 B 站普通 BV 视频与分 P，文字稿和 AI 总结可分别或合并导出 Markdown / TXT。原有连接码、模型配置和资料库继续保留。
 

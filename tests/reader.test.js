@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ReadingSession, readingParagraphs, transcriptMarkdown, displayTitle, transcriptBody, jobPhase, readableError} from '../extension/reader.js';
+import {ReadingSession, readingParagraphs, transcriptMarkdown, exportDocument, sanitizeSummaryMarkdown, buildWebChatPrompt, displayTitle, transcriptBody, jobPhase, readableError} from '../extension/reader.js';
 test('切换 A→B→A 后旧转写和旧总结请求仍不能覆盖新一轮阅读',async()=>{
   const s=new ReadingSession(),a={id:'123'},b={id:'456'};
   const epoch=s.select(a);let resolve;const late=new Promise(r=>resolve=r);
@@ -45,4 +45,13 @@ test('进度只映射实际阶段，排队和准备状态不伪造识别进度�
 test('无人声错误给出可操作的中文说明，其他故障保持原有原因',()=>{
   assert.match(readableError('No speech detected in the audio.'),/没有识别到可用的人声/);
   assert.equal(readableError('音轨下载失败，请重试。'),'音轨下载失败，请重试。');
+});
+test('displayTitle 保留 B 站分 P 后缀，导出清洗远程图片/HTML，支持生成免费网页 AI 提示词',()=>{
+  assert.equal(displayTitle('太强了！ 实战教程 · P2 实践'),'太强了！ · P2 实践');
+  const clean=sanitizeSummaryMarkdown('## 要点\n![track](https://evil.test/px.png)\n<script>alert(1)</script>正文');
+  assert.ok(!clean.includes('https://evil.test'));assert.ok(!clean.includes('<script>'));assert.ok(clean.includes('[图片: track]'));
+  const exp=exportDocument({id:'yt_dQw4w9WgXcQ',platform:'youtube',title:'YT Demo',url:'https://www.youtube.com/watch?v=dQw4w9WgXcQ'},{id:'yt_dQw4w9WgXcQ',state:'done',transcript:'[00:00] hello',transcriptSource:'subtitle',summaryState:'done',summary:'![px](https://evil.test/p.png)\n总结',summaryModel:'m'});
+  assert.ok(!exp.text.includes('https://evil.test'));assert.match(exp.text,/提取自视频字幕/);
+  const prompt=buildWebChatPrompt({title:'示例',url:'https://www.youtube.com/watch?v=dQw4w9WgXcQ'},'[00:01] 内容');
+  assert.match(prompt,/文字稿正文/);assert.ok(prompt.includes('[00:01] 内容'));
 });

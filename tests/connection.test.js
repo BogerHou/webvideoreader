@@ -35,3 +35,17 @@ test('打开助手不改动连接码，错误给出可操作的安装和配对�
  assert.match(nativeError(Error('Access forbidden')).message,/配对/);
  assert.match(nativeError(Error('host has exited')).message,/启动/);
 });
+test('正在连接时不丢弃用户的 restart 请求',async()=>{
+ let releaseEnsure;
+ const f=fixture(payload=>{
+  if(payload.command==='ensure')return new Promise(r=>releaseEnsure=r);
+  return {ok:true,token:'restarted-token-with-enough-length',health:{ok:true}};
+ });
+ const first=ensureLocalService(f.api);
+ const restart=ensureLocalService(f.api,{restart:true});
+ releaseEnsure({ok:true,token:'initial-token-with-enough-length',health:{ok:true}});
+ const [r1,r2]=await Promise.all([first,restart]);
+ assert.equal(r1.token,'initial-token-with-enough-length');
+ assert.equal(r2.token,'restarted-token-with-enough-length');
+ assert.deepEqual(f.calls.map(c=>c.payload.command),['ensure','restart']);
+});

@@ -1,0 +1,306 @@
+import hashlib
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+import wave
+
+import asr_engine
+import helper
+import media_resolver
+import server
+
+
+def _make_wav(path: Path, seconds: float = 1.0, rate: int = 16000):
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b'\x00\x00' * int(seconds * rate))
+
+
+class SubtitleParsingTests(unittest.TestCase):
+    def test_vtt_parses_and_deduplicates_rolling_captions(self):
+        vtt = (
+            'WEBVTT\nKind: captions\nLanguage: zh-Hans\n\n'
+            '00:00:01.000 --> 00:00:03.000\n大家好\n\n'
+            '00:00:03.000 --> 00:00:05.500\n大家好 今天我们来聊本地语音识别\n\n'
+            '00:00:06.000 --> 00:00:09.000\n<c>完全免费</c>而且支持流式输出\n'
+        )
+        segs = media_resolver.parse_vtt(vtt)
+        self.assertEqual(len(segs), 2)
+        self.assertEqual(segs[0]['text'], '大家好 今天我们来聊本地语音识别')
+        self.assertEqual(segs[1]['text'], '完全免费而且支持流式输出')
+        formatted = media_resolver.format_subtitle_segments(segs)
+        self.assertIn('[00:01] 大家好 今天我们来聊本地语音识别 完全免费而且支持流式输出', formatted)
+
+    def test_json3_and_bilibili_subtitle_formatting(self):
+        j3 = {
+            'events': [
+                {'tStartMs': 1000, 'dDurationMs': 2000, 'segs': [{'utf8': 'First line '}]},
+                {'tStartMs': 18000, 'dDurationMs': 2000, 'segs': [{'utf8': 'Second block after 15s'}]},
+            ]
+        }
+        segs = media_resolver.parse_json3(j3)
+        formatted = media_resolver.format_subtitle_segments(segs)
+        self.assertIn('[00:01] First line', formatted)
+        self.assertIn('[00:18] Second block after 15s', formatted)
+
+        bili = {'body': [{'from': 2.5, 'to': 5.0, 'content': 'B站字幕测试内容'}]}
+        self.assertEqual(media_resolver.parse_bili_subtitle(bili)[0]['text'], 'B站字幕测试内容')
+
+
+class MlxEngineTests(unittest.TestCase):
+    def test_chunk_streaming_cancellation_and_idle_unload(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        wav = Path(temp.name) / 'sample.wav'
+        _make_wav(wav, seconds=6.0)
+
+        engine = asr_engine.MlxAudioEngine(idle_ttl=0.15)
+        calls = []
+
+        class FakeModel:
+            def generate(self, audio, language=None, verbose=False):
+                calls.append((audio, language))
+                return type('Out', (), {'text': '分段识别结果测试'})()
+
+        segments_seen = []
+        with patch.object(asr_engine, 'prepare_wav', side_effect=lambda src, dst, ffmpeg_bin=None: _make_wav(dst, seconds=6.0) or dst), \
+             patch.object(asr_engine, 'detect_silences', return_value=[3.0]), \
+             patch.object(asr_engine, 'plan_chunks', return_value=[(0.0, 3.0), (3.0, 6.0)]), \
+             patch.object(engine, '_get_model', return_value=FakeModel()):
+            text = engine.transcribe(
+                wav,
+                language='zh',
+                on_segment=lambda seg, ratio: segments_seen.append((seg['timestamp'], ratio)),
+            )
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][1], 'Chinese')
+        self.assertEqual(segments_seen, [('[00:00]', 0.5), ('[00:03]', 1.0)])
+        self.assertIn('[00:03] 分段识别结果测试', text)
+
+        ev = threading.Event()
+        ev.set()
+        with self.assertRaises(asr_engine.ASRCancelledError):
+            engine.transcribe(wav, cancel_event=ev)
+
+        # Verify watchdog unloads model after idle_ttl
+        engine._model = FakeModel()
+        engine._model_id = 'test'
+        engine._last_used = time.monotonic() - 1.0
+        engine._start_watchdog()
+        time.sleep(0.35)
+        self.assertIsNone(engine._model)
+
+
+class V08ServerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.patches = [
+            patch.object(server, 'DATA', Path(self.temp.name)),
+            patch.object(server, 'JOBS', {}),
+            patch.object(server, 'CANCEL_EVENTS', {}),
+            patch.object(server, 'JOB_SUBSCRIBERS', {}),
+            patch.object(server, 'TOKEN', 'v08-test-token'),
+            patch.object(server, 'STOPPING', threading.Event()),
+            patch.dict(os.environ, {}, clear=True),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_subtitle_first_submission_completes_immediately_and_triggers_auto_summary(self):
+        v = {
+            'id': 'yt_dQw4w9WgXcQ',
+            'platform': 'youtube',
+            'title': 'YouTube Demo',
+            'author': 'Channel',
+            'duration': 120,
+            'subtitles': [
+                {'start': 0, 'end': 4, 'text': '这是一段足够长的字幕内容，用于测试直接跳过转写。'},
+                {'start': 5, 'end': 9, 'text': '无需下载音频也能立刻完成。'},
+            ],
+        }
+        with patch.object(server, 'POOL') as pool, patch.object(server, 'ensure_summary') as auto_sum:
+            job = server.submit(v)
+        pool.submit.assert_not_called()
+        auto_sum.assert_called_once_with('yt_dQw4w9WgXcQ')
+        self.assertEqual(job['state'], 'done')
+        self.assertEqual(job['transcriptSource'], 'subtitle')
+        self.assertTrue((server.DATA / 'yt_dQw4w9WgXcQ.md').is_file())
+        self.assertEqual((server.DATA / 'yt_dQw4w9WgXcQ.job.json').stat().st_mode & 0o777, 0o600)
+
+    def test_resummarize_force_styles_and_chunked_map_reduce(self):
+        received = []
+
+        class Provider(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                received.append(body)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({'choices': [{'message': {'content': '## 一句话结论\n精简版输出。'}}]}).encode())
+
+        host = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+        threading.Thread(target=host.serve_forever, daemon=True).start()
+        self.addCleanup(host.server_close)
+        self.addCleanup(host.shutdown)
+
+        cfg = server.save_summary_config({
+            'enabled': True,
+            'provider': 'local',
+            'apiUrl': f'http://127.0.0.1:{host.server_port}/v1',
+            'model': 'qwen2.5:14b',
+            'apiKey': '',
+            'allowChunkedSummary': False,
+        })
+        jid = '7683138238844520570'
+        server.JOBS[jid] = {
+            'id': jid,
+            'state': 'done',
+            'transcript': '正常长度测试全文，包含开头和结尾。',
+            'summaryState': 'done',
+            'summary': '旧总结',
+        }
+        # Without force=True, done summary returns cached job
+        with patch.object(server, 'SUMMARY_POOL') as pool:
+            server.submit_summary(jid, cfg['revision'], force=False)
+            pool.submit.assert_not_called()
+            server.submit_summary(jid, cfg['revision'], force=True, style='concise')
+            pool.submit.assert_called_once()
+
+        # Chunked Map-Reduce for >45k chars
+        server.JOBS[jid]['transcript'] = ('这是一段详细论证与实验结果。' * 1200 + '\n\n') * 3
+        self.assertGreater(len(server.JOBS[jid]['transcript']), 45000)
+        res = server.summarize(jid, style='outline', chunked=True)
+        self.assertEqual(res['summarySource'], 'chunked-full-transcript')
+        self.assertEqual(res['summaryStyle'], 'outline-v1')
+        self.assertGreaterEqual(len(received), 3)
+
+    def test_cancel_delete_sse_stream_and_security_hardening(self):
+        server.JOBS['yt_abcDEF12345'] = {
+            'id': 'yt_abcDEF12345',
+            'platform': 'youtube',
+            'title': '测试',
+            'state': 'running',
+            'createdAt': 1,
+        }
+        server.save_job(server.JOBS['yt_abcDEF12345'])
+        (server.DATA / 'yt_abcDEF12345.md').write_text('x')
+        (server.DATA / 'yt_abcDEF12345.m4a').write_bytes(b'audio')
+
+        host = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        threading.Thread(target=host.serve_forever, daemon=True).start()
+        self.addCleanup(host.server_close)
+        self.addCleanup(host.shutdown)
+
+        # Reject invalid Host (DNS Rebinding)
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request('GET', '/api/health', headers={'Host': 'evil.attacker:8765', 'X-Douyin-Reader-Token': 'v08-test-token'})
+        self.assertEqual(c.getresponse().status, 403)
+        c.close()
+
+        # Reject DELETE while running
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request('DELETE', '/api/jobs/yt_abcDEF12345', headers={'X-Douyin-Reader-Token': 'v08-test-token'})
+        self.assertEqual(c.getresponse().status, 409)
+        c.close()
+
+        # Cancel running job
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request('POST', '/api/jobs/yt_abcDEF12345/cancel', body='{}', headers={'X-Douyin-Reader-Token': 'v08-test-token'})
+        r = c.getresponse()
+        self.assertEqual(r.status, 200)
+        self.assertEqual(json.loads(r.read())['state'], 'error')
+        c.close()
+        self.assertTrue(server.CANCEL_EVENTS['yt_abcDEF12345'].is_set())
+
+        # SSE stream returns snapshot event and closes on terminal job
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request('GET', '/api/jobs/yt_abcDEF12345/stream', headers={'X-Douyin-Reader-Token': 'v08-test-token'})
+        r = c.getresponse()
+        self.assertEqual(r.status, 200)
+        sse_body = r.read().decode()
+        self.assertIn('event: snapshot', sse_body)
+        self.assertIn('yt_abcDEF12345', sse_body)
+        c.close()
+
+        # DELETE succeeds once stopped and removes artifacts
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request('DELETE', '/api/jobs/yt_abcDEF12345', headers={'X-Douyin-Reader-Token': 'v08-test-token'})
+        self.assertEqual(c.getresponse().status, 200)
+        c.close()
+        self.assertFalse((server.DATA / 'yt_abcDEF12345.job.json').exists())
+        self.assertFalse((server.DATA / 'yt_abcDEF12345.m4a').exists())
+
+    def test_download_audio_rejects_truncated_and_oversized_cleanly(self):
+        v = {'platform': 'douyin', 'audioSources': [{'url': 'https://v26-web.douyinvod.com/a'}]}
+        out = server.DATA / 'trunc.m4a'
+
+        class FakeResp:
+            headers = {'Content-Length': '500'}
+            def __init__(self, chunks):
+                self._chunks = iter(chunks)
+            def read(self, _n):
+                return next(self._chunks, b'')
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        with patch.object(server.urllib.request, 'build_opener') as opener:
+            opener.return_value.open.return_value = FakeResp([b'x' * 200, b''])
+            with self.assertRaises(ValueError):
+                server.download_audio(v, out)
+        self.assertFalse(out.exists())
+        self.assertEqual(list(server.DATA.glob('trunc.m4a.*.tmp')), [])
+
+        # Permanent >128MB limit must NOT be swallowed into "expired URL" message
+        class HugeResp(FakeResp):
+            headers = {'Content-Length': str(server.MAX_AUDIO + 1)}
+        with patch.object(server.urllib.request, 'build_opener') as opener:
+            opener.return_value.open.return_value = HugeResp([])
+            with self.assertRaisesRegex(ValueError, '128 MB'):
+                server.download_audio(v, out)
+
+    def test_localhost_summary_bypasses_proxies_and_self_port_rejected(self):
+        with patch.dict(os.environ, {'HTTP_PROXY': 'http://127.0.0.1:7890', 'HTTPS_PROXY': 'http://127.0.0.1:7890'}):
+            opener = server._summary_opener('http://127.0.0.1:11434/v1/chat/completions')
+            proxy_handlers = [h for h in opener.handlers if isinstance(h, server.urllib.request.ProxyHandler)]
+            self.assertEqual(proxy_handlers, [])
+            remote_opener = server._summary_opener('https://api.example.com/v1/chat/completions')
+            self.assertTrue([h for h in remote_opener.handlers if isinstance(h, server.urllib.request.ProxyHandler)])
+        with self.assertRaisesRegex(ValueError, '自身'):
+            server.normalize_endpoint('http://127.0.0.1:8765/v1')
+
+    def test_helper_uninstall_preserves_status_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(helper, 'SUPPORT', root), \
+                 patch.object(helper, 'DATA', root / 'data'), \
+                 patch.object(helper, 'CONFIG', root / 'helper.json'), \
+                 patch.object(helper, 'MANIFEST', root / 'NativeMessagingHosts/h.json'), \
+                 patch.object(helper, 'LOG', root / 'logs/service.log'), \
+                 patch.object(helper, 'stop_service'):
+                res = helper.uninstall()
+                self.assertTrue(res['ok'])
+                self.assertFalse(res['installed'])
+                for key in ('transcriptionAvailable', 'ffmpegAvailable', 'dataPath', 'logPath'):
+                    self.assertIn(key, res)
+
+
+if __name__ == '__main__':
+    unittest.main()

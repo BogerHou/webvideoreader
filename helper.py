@@ -9,6 +9,7 @@ import argparse
 from contextlib import contextmanager
 import fcntl
 import hashlib
+import http.client as http_client
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-VERSION = '0.7.0'
+VERSION = '0.8.0'
 HOST_NAME = 'com.videotranscript.helper'
 APP_NAME = '视频文字稿助手.app'
 SUPPORT = Path(os.environ.get('READER_HELPER_HOME', str(Path.home() / 'Library/Application Support/VideoTranscript'))).resolve()
@@ -37,7 +38,7 @@ PORT = int(os.environ.get('READER_HELPER_PORT', '8765'))
 BASE = f'http://127.0.0.1:{PORT}'
 ID_PATTERN = re.compile(r'[a-p]{32}')
 EXTENSION_FILES = ('manifest.json', 'background.js', 'connection.js', 'extract.js', 'bilibili.js',
-                   'platforms.js', 'reader.js', 'panel.html', 'panel.js', 'panel.css')
+                   'youtube.js', 'platforms.js', 'reader.js', 'panel.html', 'panel.js', 'panel.css')
 
 
 class HelperError(Exception):
@@ -87,17 +88,29 @@ def discover_extensions():
             continue
         for filename in ('Preferences', 'Secure Preferences'):
             prefs = read_json(profile / filename, {})
-            for eid, entry in prefs.get('extensions', {}).get('settings', {}).items():
+            if not isinstance(prefs, dict):
+                continue
+            extensions = prefs.get('extensions')
+            settings = extensions.get('settings') if isinstance(extensions, dict) else None
+            if not isinstance(settings, dict):
+                continue
+            for eid, entry in settings.items():
                 if not ID_PATTERN.fullmatch(eid) or not isinstance(entry, dict):
                     continue
                 raw = entry.get('path', '')
-                path = Path(raw) if raw else None
-                manifest = entry.get('manifest', {})
+                path = Path(raw) if isinstance(raw, str) and raw else None
+                manifest = entry.get('manifest')
+                if not isinstance(manifest, dict):
+                    manifest = {}
                 if path and path.is_absolute():
-                    manifest = read_json(path / 'manifest.json', manifest)
+                    loaded = read_json(path / 'manifest.json', manifest)
+                    if isinstance(loaded, dict):
+                        manifest = loaded
+                side_panel = manifest.get('side_panel')
+                background = manifest.get('background')
                 if (manifest.get('name') in ('视频文字稿', '抖音文字稿')
-                        and manifest.get('side_panel', {}).get('default_path') == 'panel.html'
-                        and manifest.get('background', {}).get('service_worker') == 'background.js'
+                        and isinstance(side_panel, dict) and side_panel.get('default_path') == 'panel.html'
+                        and isinstance(background, dict) and background.get('service_worker') == 'background.js'
                         and path and path.is_absolute() and trusted_extension(path)):
                     found[eid] = str(path)
     return found
@@ -167,7 +180,7 @@ def probe():
         result = http('/api/health', token)
         if result.get('service') == 'video-transcript' and result.get('managed'):
             return result
-    except (OSError, ValueError):
+    except (OSError, ValueError, http_client.HTTPException):
         pass
     return None
 
@@ -181,7 +194,10 @@ def migrate_data(source):
     """Copy before switching, verify every byte, preserve original media paths."""
     if DATA.exists() or source is None:
         return
-    source = Path(source).resolve()
+    raw_source = Path(source)
+    if raw_source.is_symlink():
+        raise HelperError('migration_symlink', '旧资料库路径为符号链接，暂未迁移；原文件保持不变。')
+    source = raw_source.resolve()
     if not (source / 'token.txt').is_file():
         raise HelperError('migration_invalid', '所选目录中没有旧资料库，请选择原项目目录。')
     if listening():
@@ -241,8 +257,13 @@ def check_installed():
 
 def ensure_service():
     with operation_lock():
-        check_installed()
+        config = check_installed()
         current = probe()
+        if current and current.get('stopping'):
+            stop_deadline = time.monotonic() + 5
+            while time.monotonic() < stop_deadline and listening():
+                time.sleep(.1)
+            current = probe()
         if current and not current.get('stopping'):
             return current
         if listening():
@@ -250,10 +271,17 @@ def ensure_service():
         LOG.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if LOG.exists() and LOG.stat().st_size > 2 * 1024 * 1024:
             LOG.replace(LOG.with_suffix('.previous.log'))
-        env = dict(os.environ, READER_DATA_DIR=str(DATA), PYTHONDONTWRITEBYTECODE='1',
-                   PATH='/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin')
-        with LOG.open('ab') as log:
-            LOG.chmod(0o600)
+        allowed_env_keys = ('HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR', 'HF_HOME', 'HF_HUB_CACHE', 'READER_BAOCUT', 'READER_ASR_MODEL', 'READER_ASR_BACKEND', 'READER_HELPER_PORT', 'READER_HELPER_HOME', 'READER_CHROME_HOME')
+        env = {k: os.environ[k] for k in allowed_env_keys if k in os.environ}
+        env.update({
+            'READER_DATA_DIR': str(DATA),
+            'READER_ALLOWED_EXTENSION_IDS': ','.join(config.get('extensionIds', [])),
+            'PYTHONDONTWRITEBYTECODE': '1',
+            'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+        })
+        fd = os.open(LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, 'ab') as log:
+            os.fchmod(log.fileno(), 0o600)
             process = subprocess.Popen([*engine_command(), '--serve'], stdin=subprocess.DEVNULL,
                 stdout=log, stderr=log, env=env, cwd=SUPPORT, start_new_session=True, close_fds=True)
         # Reap a worker if this host stays alive; the daemon thread does not tie
@@ -285,6 +313,10 @@ def stop_service():
         if exc.code == 409:
             raise HelperError('busy', '仍有转写或总结任务进行中，请完成后再重启或停用助手。') from exc
         raise HelperError('stop_failed', '服务暂时无法停止，请稍后重试。') from exc
+    except (OSError, ValueError, http_client.HTTPException):
+        if not listening():
+            return
+        raise HelperError('stop_failed', '服务暂时无法停止，请稍后重试。')
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         if not listening():
@@ -305,7 +337,7 @@ def uninstall():
         if read_json(MANIFEST, {}).get('name') == HOST_NAME:
             MANIFEST.unlink(missing_ok=True)
         CONFIG.unlink(missing_ok=True)
-    return {'ok': True, 'installed': False, 'message': '已停用自动连接并停止服务。稿件和 API 配置已保留；可将助手应用移到废纸篓。'}
+    return {**status(), 'installed': False, 'message': '已停用自动连接并停止服务。稿件和 API 配置已保留；可将助手应用移到废纸篓。'}
 
 
 def status():
@@ -331,7 +363,12 @@ def native_reply(message):
         return {'ok': True, 'version': VERSION, 'token': token_at(), 'health': current}
     if command == 'open-app':
         config = check_installed()
-        subprocess.run(['/usr/bin/open', config['appPath']], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True)
+        manifest = read_json(MANIFEST, {})
+        app = Path(config.get('appPath', '')).resolve()
+        host_path = Path(manifest.get('path', '')).resolve()
+        if app.suffix != '.app' or not app.is_dir() or not host_path.is_relative_to(app):
+            raise HelperError('app_invalid', '助手应用路径无效，请重新打开助手完成安装配置。')
+        subprocess.run(['/usr/bin/open', '-a', str(app)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True)
         return {'ok': True}
     raise HelperError('invalid_command', '不支持的本机助手操作。')
 

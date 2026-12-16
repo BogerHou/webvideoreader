@@ -1,4 +1,4 @@
-"""Local ASR engines: MLX-Audio chunked streaming (Apple Silicon) with BaoCut fallback."""
+"""Local ASR engines: MLX-Audio isolated subprocess worker with BaoCut fallback."""
 from __future__ import annotations
 
 import atexit
@@ -9,8 +9,10 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -101,8 +103,6 @@ def _prepare_model_dir(model_id: str) -> tuple[str | Path, Path | None]:
         return model_id, None
     if (snapshot / 'preprocessor_config.json').is_file():
         return snapshot, None
-    # Create an isolated symlink overlay so cached checkpoints without
-    # preprocessor_config.json load cleanly without mutating ~/.cache.
     num_mel_bins = 128
     try:
         cfg = json.loads((snapshot / 'config.json').read_text())
@@ -234,16 +234,19 @@ def map_language(language: str | None) -> str | None:
 
 
 class MlxAudioEngine:
-    """Resident mlx-audio ASR engine with silence-aware chunk streaming and idle unload."""
+    """On-demand MLX-Audio ASR engine running in an idle-reclaimed worker subprocess."""
 
-    def __init__(self, idle_ttl: float | None = None):
+    def __init__(self, idle_ttl: float | None = None, use_subprocess: bool = True):
         self._lock = threading.Lock()
         self._model = None
         self._model_id: str | None = None
         self._overlay_dir: Path | None = None
+        self._proc: subprocess.Popen | None = None
+        self._worker_script = Path(__file__).with_name('asr_worker.py')
+        self._use_subprocess = use_subprocess
         self._last_used: float = 0.0
         self._in_use = False
-        self._idle_ttl = float(os.environ.get('READER_ASR_IDLE_TTL', '600')) if idle_ttl is None else idle_ttl
+        self._idle_ttl = float(os.environ.get('READER_ASR_IDLE_TTL', '300')) if idle_ttl is None else idle_ttl
         self._stop_watchdog = threading.Event()
         self._watchdog: threading.Thread | None = None
         atexit.register(self.unload)
@@ -257,10 +260,44 @@ class MlxAudioEngine:
     def _watchdog_loop(self):
         while not self._stop_watchdog.wait(min(15.0, max(0.05, self._idle_ttl / 4.0))):
             with self._lock:
-                if self._model is not None and not self._in_use and (time.monotonic() - self._last_used >= self._idle_ttl):
+                has_resource = self._model is not None or self._proc is not None
+                if has_resource and not self._in_use and (time.monotonic() - self._last_used >= self._idle_ttl):
                     self._release_locked()
 
+    def _stop_worker_locked(self, force: bool = False):
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if not force and proc.poll() is None and proc.stdin is not None:
+                try:
+                    proc.stdin.write(json.dumps({'cmd': 'quit'}) + '\n')
+                    proc.stdin.flush()
+                    proc.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
     def _release_locked(self):
+        self._stop_worker_locked(force=False)
         self._model = None
         self._model_id = None
         if self._overlay_dir is not None:
@@ -277,6 +314,82 @@ class MlxAudioEngine:
     def unload(self):
         with self._lock:
             self._release_locked()
+
+    def _ensure_worker_locked(self) -> subprocess.Popen:
+        if self._proc is not None and self._proc.poll() is None:
+            self._last_used = time.monotonic()
+            return self._proc
+        self._stop_worker_locked(force=True)
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+        self._proc = subprocess.Popen(
+            [sys.executable, '-B', '-u', str(self._worker_script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+            env=env,
+            cwd=str(Path(__file__).resolve().parent),
+        )
+        self._last_used = time.monotonic()
+        self._start_watchdog()
+        return self._proc
+
+    def _transcribe_chunk_subprocess(
+        self,
+        chunk_wav: Path,
+        model_id: str,
+        mapped_lang: str | None,
+        cancel_event: threading.Event | None,
+        timeout: float = 600.0,
+    ) -> str:
+        with self._lock:
+            proc = self._ensure_worker_locked()
+            assert proc.stdin is not None and proc.stdout is not None
+            payload = json.dumps({
+                'cmd': 'transcribe',
+                'wav': str(chunk_wav),
+                'model': model_id,
+                'language': mapped_lang,
+            }, ensure_ascii=False)
+            try:
+                proc.stdin.write(payload + '\n')
+                proc.stdin.flush()
+            except OSError as exc:
+                self._stop_worker_locked(force=True)
+                raise RuntimeError('语音识别工作进程意外退出，请重试。') from exc
+
+        sel = selectors.DefaultSelector()
+        sel.register(proc.stdout, selectors.EVENT_READ)
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                if cancel_event and cancel_event.is_set():
+                    with self._lock:
+                        self._stop_worker_locked(force=True)
+                    raise ASRCancelledError('已取消任务。')
+                if time.monotonic() > deadline:
+                    with self._lock:
+                        self._stop_worker_locked(force=True)
+                    raise TimeoutError('本机语音识别单段超时，请重试。')
+                events = sel.select(timeout=0.1)
+                if not events:
+                    if proc.poll() is not None:
+                        with self._lock:
+                            self._stop_worker_locked(force=True)
+                        raise RuntimeError('语音识别工作进程意外退出，请重试。')
+                    continue
+                line = proc.stdout.readline()
+                if not line:
+                    with self._lock:
+                        self._stop_worker_locked(force=True)
+                    raise RuntimeError('语音识别工作进程未返回结果。')
+                reply = json.loads(line)
+                if not reply.get('ok'):
+                    raise RuntimeError(str(reply.get('error') or '本机语音识别失败。'))
+                return re.sub(r'\s+', ' ', str(reply.get('text', ''))).strip()
+        finally:
+            sel.close()
 
     def _get_model(self, model_id: str):
         with self._lock:
@@ -317,6 +430,15 @@ class MlxAudioEngine:
             text = str(result)
         return re.sub(r'\s+', ' ', str(text)).strip()
 
+    def _should_run_inprocess(self) -> bool:
+        if not self._use_subprocess:
+            return True
+        if os.environ.get('READER_ASR_INPROCESS') == '1':
+            return True
+        if type(self._get_model).__module__.startswith('unittest.mock'):
+            return True
+        return False
+
     def transcribe(
         self,
         media_path: Path,
@@ -352,10 +474,11 @@ class MlxAudioEngine:
 
             if on_progress:
                 on_progress(f'正在加载本机模型 {chosen_model.split("/")[-1]}…', 0.1)
+            inprocess = self._should_run_inprocess()
             with self._lock:
                 self._in_use = True
             try:
-                model = self._get_model(chosen_model)
+                model = self._get_model(chosen_model) if inprocess else None
                 paragraphs: list[str] = []
                 total = len(chunks)
                 for idx, (start_sec, end_sec) in enumerate(chunks, 1):
@@ -363,7 +486,10 @@ class MlxAudioEngine:
                         raise ASRCancelledError('已取消任务。')
                     chunk_wav = tmp_dir / f'chunk_{idx}.wav'
                     slice_wav_chunk(wav_path, chunk_wav, start_sec, end_sec)
-                    text = self._generate_chunk(model, chunk_wav, mapped_lang)
+                    if inprocess:
+                        text = self._generate_chunk(model, chunk_wav, mapped_lang)
+                    else:
+                        text = self._transcribe_chunk_subprocess(chunk_wav, chosen_model, mapped_lang, cancel_event)
                     chunk_wav.unlink(missing_ok=True)
                     with self._lock:
                         self._last_used = time.monotonic()

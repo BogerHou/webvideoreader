@@ -15,6 +15,7 @@ import wave
 
 import asr_engine
 import helper
+import manage_service
 import media_resolver
 import server
 
@@ -100,6 +101,65 @@ class MlxEngineTests(unittest.TestCase):
         engine._start_watchdog()
         time.sleep(0.35)
         self.assertIsNone(engine._model)
+
+    def test_subprocess_worker_isolation_cancel_and_idle_exit(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        tmp = Path(temp.name)
+        wav = tmp / 'sample.wav'
+        _make_wav(wav, seconds=2.0)
+
+        fake_worker = tmp / 'fake_worker.py'
+        fake_worker.write_text(
+            'import json, sys, time\n'
+            'while True:\n'
+            '    line = sys.stdin.readline()\n'
+            '    if not line:\n'
+            '        break\n'
+            '    req = json.loads(line)\n'
+            '    if req.get("cmd") == "quit":\n'
+            '        print(json.dumps({"ok": True, "quit": True}), flush=True)\n'
+            '        break\n'
+            '    if req.get("model") == "slow":\n'
+            '        time.sleep(5)\n'
+            '    print(json.dumps({"ok": True, "text": "子进程识别成功"}), flush=True)\n'
+        )
+
+        engine = asr_engine.MlxAudioEngine(idle_ttl=0.25, use_subprocess=True)
+        engine._worker_script = fake_worker
+        self.addCleanup(engine.unload)
+
+        with patch.object(asr_engine, 'prepare_wav', side_effect=lambda src, dst, ffmpeg_bin=None: _make_wav(dst, seconds=2.0) or dst):
+            text = engine.transcribe(wav, language='zh')
+        self.assertEqual(text, '[00:00] 子进程识别成功')
+        self.assertIsNotNone(engine._proc)
+        # Idle TTL automatically terminates the worker subprocess so OS reclaims 100% RAM.
+        time.sleep(0.55)
+        self.assertIsNone(engine._proc)
+
+        # Cancel mid-chunk terminates the worker immediately.
+        cancel_ev = threading.Event()
+        threading.Timer(0.15, cancel_ev.set).start()
+        with patch.object(asr_engine, 'prepare_wav', side_effect=lambda src, dst, ffmpeg_bin=None: _make_wav(dst, seconds=2.0) or dst):
+            with self.assertRaises(asr_engine.ASRCancelledError):
+                engine.transcribe(wav, model_id='slow', cancel_event=cancel_ev)
+        self.assertIsNone(engine._proc)
+
+    def test_manage_service_build_plist_contract(self):
+        plist = manage_service.build_plist(
+            Path('/tmp/proj'),
+            Path('/tmp/proj/.venv/bin/python'),
+            Path('/tmp/data'),
+            Path('/tmp/logs/server.log'),
+            port=9876,
+            idle_ttl=300,
+        )
+        self.assertEqual(plist['Label'], manage_service.LABEL)
+        self.assertEqual(plist['ProgramArguments'], ['/tmp/proj/.venv/bin/python', '-B', '/tmp/proj/server.py', '--port', '9876'])
+        self.assertEqual(plist['EnvironmentVariables']['READER_DATA_DIR'], '/tmp/data')
+        self.assertEqual(plist['EnvironmentVariables']['READER_ASR_IDLE_TTL'], '300')
+        self.assertTrue(plist['RunAtLoad'])
+        self.assertTrue(plist['KeepAlive'])
 
 
 class V08ServerTests(unittest.TestCase):

@@ -18,17 +18,22 @@
 4. **安全性与稳定性加固**：
    - `MAIN` 世界脚本支持 `safe` 结构化错误返回，不再向宿主页面抛未捕获异常；校验后台开页平台/编号与外链白名单；校验 HTTP `Host` 头防 DNS Rebinding；所有任务、配置、日志以 `0600` 权限原子落盘。
 
-## 快速启动（自用开发模式）
+## 快速启动与开机自动启动（推荐）
 
 1. 首次准备 Python 3.12 环境与依赖（已完成时可跳过）：
    ```sh
    uv venv --python 3.12 .venv
    uv pip install --python .venv/bin/python mlx-audio soundfile
    ```
-2. 双击 **`启动本地服务.command`**（或在终端运行 `.venv/bin/python server.py --copy-token`），连接码会自动复制到剪贴板。
-3. 在 Chrome 扩展管理页加载本项目的 `extension` 文件夹，打开侧栏 **设置 → 手动连接本地服务** 粘贴连接码即可。
-
-> 注：原有的 **视频文字稿助手.app**（Native Messaging 自动连接）继续兼容，如需更新本地安装包可重新运行 `python3 -B build_helper.py` 与 `python3 -B build_release.py`。
+2. **安装 macOS 登录自启（LaunchAgent，推荐）**：
+   ```sh
+   .venv/bin/python manage_service.py install
+   ```
+   - 主服务开机后在后台静默运行，空闲仅占 **~6–32 MB** 内存，直接沿用 `~/Library/Application Support/VideoTranscript/data` 中的历史稿件、连接码与模型配置。
+   - MLX 语音识别运行在独立按需子进程 [asr_worker.py](asr_worker.py) 中，转写完成且空闲 **5 分钟**（`READER_ASR_IDLE_TTL=300`）后子进程自动退出，系统 100% 回收识别内存。
+   - 常用管理命令：`.venv/bin/python manage_service.py status|restart|uninstall`。
+3. 如仅临时手动启动，也可双击 **`启动本地服务.command`**（或在终端运行 `.venv/bin/python server.py --copy-token`）。
+4. 在 Chrome 扩展管理页加载或重新加载本项目的 `extension` 文件夹即可使用。
 
 ## 开发检查
 

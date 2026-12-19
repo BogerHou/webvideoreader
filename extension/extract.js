@@ -34,6 +34,7 @@ export function extractDouyinVideo(includeMedia = true, safe = false) {
     const list = value => (Array.isArray(value) ? value : []);
     let audioSources = [];
     let videoSources = [];
+    let bestVideoSources = [];
     if (includeMedia) {
       const allowed = value => {
         try {
@@ -67,6 +68,14 @@ export function extractDouyinVideo(includeMedia = true, safe = false) {
         video.playAddr || video.play_addr,
       ];
       videoSources = sources(playback.flatMap(a => (Array.isArray(a) ? a : list(a?.urlList || a?.url_list))));
+      const bestPlayback = [
+        ...bitRates
+          .slice()
+          .sort((a, b) => Number(b.bitrate || b.bitRate || 0) - Number(a.bitrate || a.bitRate || 0))
+          .map(a => a.playAddr || a.play_addr),
+        video.playAddr || video.play_addr,
+      ];
+      bestVideoSources = sources(bestPlayback.flatMap(a => (Array.isArray(a) ? a : list(a?.urlList || a?.url_list))));
     }
     const chapter = item.chapterInfo || item.chapter_info || {};
     return {
@@ -78,6 +87,7 @@ export function extractDouyinVideo(includeMedia = true, safe = false) {
       duration: Number(video.duration || item.duration || 0) / 1000,
       audioSources,
       videoSources,
+      bestVideoSources,
       nativeSummary: String(chapter.chapterAbstract || chapter.chapter_abstract || ''),
       chapters: list(chapter.list).map(c => ({
         start: Number(c.timestamp || 0) / 1000,

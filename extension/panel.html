@@ -175,6 +175,15 @@
           </div>
         </div>
 
+        <div class="field">
+          <label for="video-download-dir">视频下载文件夹</label>
+          <div class="folder-picker-row">
+            <input id="video-download-dir" type="text" placeholder="默认：~/Downloads（留空即使用系统下载目录）" spellcheck="false" aria-describedby="video-download-dir-help">
+            <button id="pick-video-download-dir" type="button" class="secondary compact-btn">选择文件夹…</button>
+          </div>
+          <span id="video-download-dir-help" class="field-help">点击侧栏「下载视频」时保存 MP4 原视频的位置，支持抖音、B 站、YouTube 与 X。</span>
+        </div>
+
         <div class="config-actions">
           <button id="save-summary" type="submit">保存配置</button>
           <button id="test-summary" type="button" class="secondary">测试连接</button>
@@ -203,6 +212,7 @@
         <option value="douyin">抖音</option>
         <option value="bilibili">B 站</option>
         <option value="youtube">YouTube</option>
+        <option value="x">X</option>
         <option value="xiaohongshu">小红书</option>
       </select>
     </div>
@@ -222,16 +232,20 @@
     <section id="empty-video" class="empty-state">
       <img class="empty-logo" src="icons/icon-128.png" width="56" height="56" alt="" aria-hidden="true">
       <h2>把视频变成可读的笔记</h2>
-      <p>打开抖音、B 站或 YouTube 视频页，影读会自动跟随；有字幕秒出，无字幕本机流式转写。</p>
+      <p>打开抖音、B 站、YouTube 或 X 视频页，影读会自动跟随；有字幕秒出，无字幕本机流式转写。</p>
       <button id="empty-read" class="secondary">识别当前视频</button>
     </section>
 
     <article id="video" class="video-card" hidden>
       <div class="video-kicker">
         <span id="meta"></span>
-        <button id="read" class="text-button" title="重新识别当前页面">重新识别</button>
+        <div class="video-kicker-actions">
+          <button id="download-video" class="text-button video-dl-btn" disabled title="下载当前原视频到本机文件夹">下载视频</button>
+          <button id="read" class="text-button" title="重新识别当前页面">重新识别</button>
+        </div>
       </div>
       <h2 id="title"></h2>
+      <p id="video-download-status" class="video-dl-status muted" role="status" hidden></p>
       <details id="video-details">
         <summary>视频详情 <span aria-hidden="true">⌄</span></summary>
         <p id="description"></p>

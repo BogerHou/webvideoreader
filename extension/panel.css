@@ -1152,8 +1152,32 @@ input {
 #summary-model,
 #export-dir,
 #export-transcript-dir,
-#export-summary-dir {
+#export-summary-dir,
+#video-download-dir {
   font-size: 12px;
+}
+
+.video-kicker-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.video-dl-btn {
+  color: var(--accent);
+  font-weight: 550;
+}
+
+.video-dl-status {
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.video-dl-status.error {
+  color: var(--error);
 }
 
 #export-single-fields,

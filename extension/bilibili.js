@@ -31,6 +31,8 @@ export function extractBilibiliVideo(includeMedia = false, safe = false) {
     const title = pages.length > 1 ? `${baseTitle} · P${part}${partName ? ' ' + partName : ''}` : baseTitle;
     let audioSources = [];
     let videoSources = [];
+    let bestAudioSources = [];
+    let dashVideoSources = [];
     let mediaError = '';
     const rights = video.rights || {};
     if (rights.is_stein_gate) mediaError = '互动视频暂不支持，避免把不同剧情分支混在一起。';
@@ -96,6 +98,31 @@ export function extractBilibiliVideo(includeMedia = false, safe = false) {
           audioSources = sources(urls(track));
           if (audioSources.length) break;
         }
+        const bestAudio = audio.slice().sort((a, b) => (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0));
+        for (const track of bestAudio) {
+          bestAudioSources = sources(urls(track));
+          if (bestAudioSources.length) break;
+        }
+        const codecRank = v => {
+          const c = String(v?.codecs || '').toLowerCase();
+          if (c.startsWith('avc1')) return 0;
+          if (c.startsWith('hev1') || c.startsWith('hvc1')) return 1;
+          return 2;
+        };
+        const dashVideos = (Array.isArray(data.dash?.video) ? data.dash.video : [])
+          .filter(v => !(Number(v?.height) > 2160))
+          .slice()
+          .sort((a, b) => {
+            const cr = codecRank(a) - codecRank(b);
+            if (cr !== 0) return cr;
+            const hr = (Number(b?.height) || 0) - (Number(a?.height) || 0);
+            if (hr !== 0) return hr;
+            return (Number(b?.bandwidth) || 0) - (Number(a?.bandwidth) || 0);
+          });
+        for (const track of dashVideos) {
+          dashVideoSources = sources(urls(track));
+          if (dashVideoSources.length) break;
+        }
         if (!audioSources.length && Array.isArray(data.durl) && data.durl.length === 1) {
           videoSources = sources(urls(data.durl[0]));
         }
@@ -118,6 +145,8 @@ export function extractBilibiliVideo(includeMedia = false, safe = false) {
       duration: Number.isFinite(duration) ? duration : 0,
       audioSources,
       videoSources,
+      bestAudioSources,
+      dashVideoSources,
       mediaError,
       nativeSummary: '',
       chapters: [],

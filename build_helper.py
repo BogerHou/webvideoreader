@@ -23,7 +23,7 @@ assets = WORK / 'assets/extension'
 if assets.exists():
     shutil.rmtree(assets)
 assets.mkdir(parents=True, exist_ok=True)
-for name in ['manifest.json', 'background.js', 'connection.js', 'panel.html', 'panel.css', 'panel.js', 'reader-view.html', 'reader-view.js', 'reader-view.css', 'extract.js', 'reader.js', 'bilibili.js', 'youtube.js', 'platforms.js', 'icons/icon-16.png', 'icons/icon-32.png', 'icons/icon-48.png', 'icons/icon-128.png']:
+for name in ['manifest.json', 'background.js', 'connection.js', 'panel.html', 'panel.css', 'panel.js', 'reader-view.html', 'reader-view.js', 'reader-view.css', 'extract.js', 'reader.js', 'bilibili.js', 'youtube.js', 'x.js', 'platforms.js', 'icons/icon-16.png', 'icons/icon-32.png', 'icons/icon-48.png', 'icons/icon-128.png']:
     dst = assets/name
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT/'extension'/name, dst)

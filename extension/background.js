@@ -170,20 +170,20 @@ export function startTranscription(api, input, fetcher = globalThis.fetch, timin
     const sourceTab = await api.tabs.get(input.sourceTabId);
     const page = new URL(sourceTab.url || 'about:blank');
     const platform = platformForUrl(page.href);
-    if (!platform) throw new Error('请切回抖音、B 站或 YouTube 普通视频标签页，再重新读取。');
+    if (!platform) throw new Error('请切回抖音、B 站、YouTube 或 X 视频标签页，再重新读取。');
     const current = await readVideo(api, input.sourceTabId, platform, platform === 'youtube', safe);
     if (!current || current.id !== input.id) throw new Error('页面已切换视频，请先读取新视频。');
     if (current.mediaError) throw new Error(current.mediaError);
 
     let payload;
-    if (platform === 'youtube') {
+    if (platform === 'youtube' || platform === 'x') {
       if (current.subtitles?.length) {
         payload = {video: {...current, language}};
       } else {
         payload = {
           url: current.url,
           id: current.id,
-          platform: 'youtube',
+          platform,
           title: current.title,
           author: current.author,
           duration: current.duration,
@@ -254,6 +254,79 @@ export function startTranscription(api, input, fetcher = globalThis.fetch, timin
   return task;
 }
 
+export async function startVideoDownload(api, input, fetcher = globalThis.fetch, timing = {}) {
+  const id = input?.id;
+  const platform = input?.platform;
+  if (!validVideoId(id) || !['douyin', 'bilibili', 'youtube', 'x'].includes(platform)) {
+    throw new Error('当前视频暂不支持下载（支持抖音、B 站、YouTube、X）。');
+  }
+  const {readerToken} = await api.storage.local.get('readerToken');
+  if (!readerToken) throw new Error('请先连接本机服务后再下载视频。');
+
+  let videoPayload = {
+    id,
+    platform,
+    url: input.url || '',
+    title: input.title || '视频',
+    author: input.author || '',
+    duration: Number(input.duration || 0),
+  };
+
+  if ((platform === 'douyin' || platform === 'bilibili') && Number.isInteger(input.sourceTabId)) {
+    const sourceTab = await api.tabs.get(input.sourceTabId).catch(() => null);
+    const pageUrl = sourceTab?.url || '';
+    const tabPlatform = platformForUrl(pageUrl);
+    if (tabPlatform === platform) {
+      const page = new URL(pageUrl);
+      const current = await readVideo(api, input.sourceTabId, platform, platform === 'douyin', true);
+      if (current && current.id === id) {
+        if (current.mediaError) throw new Error(current.mediaError);
+        const hasDirect = Boolean(current.bestVideoSources?.length || current.videoSources?.length || current.dashVideoSources?.length);
+        const normalizedPath = page.pathname.replace(/\/+$/, '');
+        const canUseDirect = platform === 'douyin' && normalizedPath === `/video/${id}` && hasDirect;
+        const media = canUseDirect
+          ? current
+          : await detailVideo(api, current, platform, {
+              now: timing.now || Date.now,
+              sleep: timing.sleep || wait,
+              timeoutMs: timing.timeoutMs ?? 20000,
+            }, true);
+        videoPayload = {
+          ...videoPayload,
+          title: media.title || videoPayload.title,
+          url: media.url || videoPayload.url,
+          part: media.part,
+          bestVideoSources: media.bestVideoSources || [],
+          videoSources: media.videoSources || [],
+          dashVideoSources: media.dashVideoSources || [],
+          bestAudioSources: media.bestAudioSources || [],
+          audioSources: media.audioSources || [],
+        };
+      }
+    }
+  }
+
+  let response;
+  try {
+    response = await fetcher('http://127.0.0.1:8765/api/download-video', {
+      method: 'POST',
+      signal: AbortSignal.timeout(25000),
+      headers: {'Content-Type': 'application/json', 'X-Douyin-Reader-Token': readerToken},
+      body: JSON.stringify({video: videoPayload}),
+    });
+  } catch {
+    throw new Error('无法连接本机服务，请确认服务正在运行后重试。');
+  }
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error(`本机服务返回了无效响应（HTTP ${response.status}）。`);
+  }
+  if (!response.ok) throw new Error(data.error || `本机服务返回 ${response.status}`);
+  return data;
+}
+
 function seekVideoInPage(seconds) {
   const video = document.querySelector('video');
   if (!video || !Number.isFinite(seconds) || seconds < 0) return {ok: false};
@@ -300,6 +373,13 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
       openReaderWindow(chrome, message).then(
         result => sendResponse(result),
         error => sendResponse({error: error?.message || '无法打开大屏阅读窗口。'})
+      );
+      return true;
+    }
+    if (message?.type === 'download-video') {
+      startVideoDownload(chrome, message).then(
+        download => sendResponse({download}),
+        error => sendResponse({error: error?.message || '启动视频下载失败，请重试。'})
       );
       return true;
     }

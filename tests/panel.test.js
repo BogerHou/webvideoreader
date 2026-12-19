@@ -174,3 +174,17 @@ test('点击文字稿、摘要或大屏按钮打开大屏阅读弹窗；摘要�
  assert.deepEqual(opens.map(m=>m.view),['transcript','summary','split']);
  assert.ok(opens.every(m=>m.jobId===A.id));
 });
+test('点击下载视频发送 download-video 消息并轮询完成状态',async()=>{
+ const p=await panel({native:async message=>{
+  if(message.type==='download-video')return {download:{id:A.id,state:'running',message:'正在下载原视频…'}};
+  return {ok:true};
+ }});
+ p.intercept(path=>path==='/api/download-video/'+A.id?{ok:true,status:200,json:async()=>({id:A.id,state:'done',filename:'抖音-视频A.mp4',sizeBytes:1048576})}:null);
+ await p.api.readCurrent();await p.settle();
+ assert.equal(p.e['download-video'].disabled,false);
+ await p.e['download-video'].onclick();await p.settle();
+ const dlMsg=p.nativeCalls.find(m=>m.type==='download-video');
+ assert.ok(dlMsg);assert.equal(dlMsg.id,A.id);assert.equal(dlMsg.platform,'douyin');
+ await p.timers.at(-1)();await p.settle();
+ assert.match(p.e['video-download-status'].textContent,/已下载：抖音-视频A\.mp4/);
+});

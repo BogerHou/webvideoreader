@@ -23,4 +23,15 @@ test('B 站支持 state.p 缺省、海外 akamaized CDN、NaN 时长拦截及 sa
   assert.equal(run({playinfo:p,media:true}).audioSources[0].url,'https://upos-hz-mirrorakam.akamaized.net/audio.m4s');
   const err=vm.runInNewContext(`(${extractBilibiliVideo.toString()})(false, true)`,{location:{href:'https://www.bilibili.com/bangumi/play/ep1'},URL,window:{},performance:{getEntriesByType:()=>[]}});
   assert.match(err.__extractError,/普通视频页/);
+  const hdPlay=play();
+  hdPlay.data.dash.audio.push({codecs:'mp4a.40.2',bandwidth:192000,baseUrl:'https://upos.bilivideo.com/audio-hi.m4s'});
+  hdPlay.data.dash.video=[
+    {codecs:'hev1.1.6.L120.90',height:1080,bandwidth:3000000,baseUrl:'https://upos.bilivideo.com/hevc-1080.m4s'},
+    {codecs:'avc1.640032',height:720,bandwidth:1500000,baseUrl:'https://upos.bilivideo.com/avc-720.m4s'},
+    {codecs:'avc1.640032',height:1080,bandwidth:2500000,baseUrl:'https://upos.bilivideo.com/avc-1080.m4s'},
+  ];
+  const hdOut=run({playinfo:hdPlay,media:true});
+  assert.equal(hdOut.audioSources[0].url,'https://upos.bilivideo.com/a');
+  assert.equal(hdOut.bestAudioSources[0].url,'https://upos.bilivideo.com/audio-hi.m4s');
+  assert.equal(hdOut.dashVideoSources[0].url,'https://upos.bilivideo.com/avc-1080.m4s');
 });

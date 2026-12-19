@@ -20,4 +20,11 @@ test('拒绝图文笔记、降权 prime CDN 并支持 safe=true 结构化错误'
   assert.match(safeErr.__extractError,/图文暂不支持/);
   const item=makeItem();item.video.bitRateAudioList=[{mediaType:'audio',bitrate:48,urlList:['https://v26-web-prime.douyinvod.com/a','https://v26-web.douyinvod.com/b']}];
   const out=run({active:element(item,true)});assert.equal(out.audioSources[0].url,'https://v26-web.douyinvod.com/b');
+  const hd=makeItem();hd.video.bitRateList=[
+    {bitrate:500,playAddr:{urlList:['https://v26-web.douyinvod.com/low.mp4']}},
+    {bitrate:2000,playAddr:{urlList:['https://v26-web.douyinvod.com/high.mp4']}},
+  ];
+  const hdOut=run({active:element(hd,true)});
+  assert.equal(hdOut.videoSources[0].url,'https://v26-web.douyinvod.com/low.mp4');
+  assert.equal(hdOut.bestVideoSources[0].url,'https://v26-web.douyinvod.com/high.mp4');
 });

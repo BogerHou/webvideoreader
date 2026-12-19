@@ -505,6 +505,109 @@ class V08ServerTests(unittest.TestCase):
         self.assertIn('## AI 全文总结', s_file.read_text())
         self.assertNotIn('## 完整文字稿', s_file.read_text())
 
+        # X URL parsing & videoDownloadDir config + video download API
+        self.assertEqual(
+            media_resolver.infer_platform_from_url('https://x.com/openai/status/1876543210987654321'),
+            ('x', 'x_1876543210987654321', 'https://x.com/openai/status/1876543210987654321'),
+        )
+        self.assertEqual(
+            media_resolver.infer_platform_from_url('https://twitter.com/i/web/status/1876543210987654321'),
+            ('x', 'x_1876543210987654321', 'https://x.com/i/status/1876543210987654321'),
+        )
+
+        # Serve x.js static asset
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request('GET', '/x.js')
+        r = c.getresponse()
+        self.assertEqual(r.status, 200)
+        r.read()
+        c.close()
+
+        dl_dir = vault / 'Videos'
+        dl_dir.mkdir()
+        dl_cfg = server.save_summary_config({
+            'enabled': False,
+            'provider': 'local',
+            'apiUrl': 'http://127.0.0.1:11434/v1',
+            'model': 'qwen2.5',
+            'apiKey': '',
+            'videoDownloadDir': str(dl_dir),
+        })
+        self.assertEqual(Path(dl_cfg['videoDownloadDir']).resolve(), dl_dir.resolve())
+        self.assertTrue(dl_cfg['defaultVideoDownloadDir'])
+
+        # Reject SSRF host in bestVideoSources
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request(
+            'POST',
+            '/api/download-video',
+            body=json.dumps({'video': {'id': '7683138238844520570', 'platform': 'douyin', 'bestVideoSources': [{'url': 'https://evil.test/v.mp4'}]}}),
+            headers={'X-Douyin-Reader-Token': 'v08-test-token', 'Content-Type': 'application/json'},
+        )
+        self.assertEqual(c.getresponse().status, 400)
+        c.close()
+
+        # Run Douyin direct video download synchronously via mocked stream writer
+        def fake_stream(sources, platform, out_path, **_kw):
+            Path(out_path).write_bytes(b'0' * 1024)
+
+        with patch.object(server, '_download_media_stream', side_effect=fake_stream):
+            req = server._validate_download_video_request({
+                'video': {
+                    'id': '7683138238844520570',
+                    'platform': 'douyin',
+                    'title': '测试抖音下载',
+                    'bestVideoSources': [{'url': 'https://v26-web.douyinvod.com/hd.mp4'}],
+                }
+            })
+            server.VIDEO_DOWNLOADS[req['id']] = {'id': req['id'], 'state': 'queued'}
+            server._run_video_download(req)
+            self.assertEqual(server.VIDEO_DOWNLOADS[req['id']]['state'], 'done')
+            self.assertEqual(Path(server.VIDEO_DOWNLOADS[req['id']]['path']).parent.resolve(), dl_dir.resolve())
+
+        # Run Bilibili DASH muxing via mocked stream writer + ffmpeg
+        def fake_ffmpeg(cmd, **_kw):
+            Path(cmd[-1]).write_bytes(b'1' * 2048)
+            return type('R', (), {'returncode': 0, 'stderr': ''})()
+
+        with patch.object(server, '_download_media_stream', side_effect=fake_stream), \
+             patch.object(server.shutil, 'which', return_value='/opt/homebrew/bin/ffmpeg'), \
+             patch.object(server.subprocess, 'run', side_effect=fake_ffmpeg):
+            req = server._validate_download_video_request({
+                'video': {
+                    'id': 'bili_BV1AwbV6nEaF_101',
+                    'platform': 'bilibili',
+                    'title': '测试B站下载',
+                    'dashVideoSources': [{'url': 'https://upos.bilivideo.com/v.m4s'}],
+                    'bestAudioSources': [{'url': 'https://upos.bilivideo.com/a.m4s'}],
+                }
+            })
+            server.VIDEO_DOWNLOADS[req['id']] = {'id': req['id'], 'state': 'queued'}
+            server._run_video_download(req)
+            self.assertEqual(server.VIDEO_DOWNLOADS[req['id']]['state'], 'done')
+            self.assertTrue(Path(server.VIDEO_DOWNLOADS[req['id']]['path']).name.endswith('.mp4'))
+
+        # Run X and YouTube downloads via mocked yt-dlp
+        def fake_ytdlp(url, out_path, **_kw):
+            Path(out_path).write_bytes(b'2' * 512)
+            return Path(out_path)
+
+        with patch.object(server.media_resolver, 'download_video_ytdlp', side_effect=fake_ytdlp):
+            for vid, plat, url in (
+                ('yt_abcDEF12345', 'youtube', 'https://www.youtube.com/watch?v=abcDEF12345'),
+                ('x_1876543210987654321', 'x', 'https://x.com/openai/status/1876543210987654321'),
+            ):
+                req = server._validate_download_video_request({'video': {'id': vid, 'platform': plat, 'url': url, 'title': f'测试{plat}'}})
+                server.VIDEO_DOWNLOADS[vid] = {'id': vid, 'state': 'queued'}
+                server._run_video_download(req)
+                self.assertEqual(server.VIDEO_DOWNLOADS[vid]['state'], 'done')
+                c = HTTPConnection('127.0.0.1', host.server_port)
+                c.request('GET', f'/api/download-video/{vid}', headers={'X-Douyin-Reader-Token': 'v08-test-token'})
+                r = c.getresponse()
+                self.assertEqual(r.status, 200)
+                self.assertEqual(json.loads(r.read())['state'], 'done')
+                c.close()
+
         # Folder picker endpoint (selected & cancelled)
         with patch.object(server.subprocess, 'run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 0, 'stdout': str(clippings) + '\n', 'stderr': ''})()

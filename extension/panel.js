@@ -38,6 +38,8 @@ let summarySubmitting = false;
 let summarySubmitError = '';
 let renderedSummary = '';
 let lastTranscriptKey = '';
+let videoDownloadTimer = null;
+let videoDownloadingId = '';
 
 const autoSummaryAttempts = new Set();
 const scrollPositions = {current: 0, library: 0, settings: 0};
@@ -193,11 +195,36 @@ function updateProgress() {
   }
 }
 
+function formatBytes(bytes = 0) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+function setVideoDownloadStatus(text, isError = false) {
+  const el = $('video-download-status');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('error', isError);
+  el.hidden = !text;
+}
+
+function canDownloadVideo(v) {
+  return Boolean(v && connected && ['douyin', 'bilibili', 'youtube', 'x'].includes(platformOf(v)));
+}
+
 function updateButtons() {
   const v = session.current;
   const busy = preparing || ['queued', 'running'].includes(jobState);
   const hasMedia = extensionMode || v?.audioSources?.length || v?.videoSources?.length || v?.subtitles?.length;
   $('transcribe').disabled = !v || !!v.mediaError || !hasMedia || !connected || health?.transcriptionAvailable === false || busy || jobState === 'done';
+  if ($('download-video')) {
+    const dlBusy = !!v && videoDownloadingId === v.id;
+    $('download-video').disabled = !canDownloadVideo(v) || dlBusy;
+    $('download-video').textContent = dlBusy ? '下载中…' : '下载视频';
+  }
   $('transcribe').textContent = jobState === 'error' ? '重试转写' : '生成文字稿';
   document.querySelector('.generate-row').hidden = busy || jobState === 'done';
   $('task-area').hidden = !v || jobState === 'done';
@@ -529,6 +556,10 @@ function showVideo(v) {
   $('export-panel').open = false;
   $('export-content').value = 'transcript';
   clearTimeout(pollTimer);
+  clearTimeout(videoDownloadTimer);
+  videoDownloadTimer = null;
+  videoDownloadingId = '';
+  setVideoDownloadStatus('');
   closeStream();
   summarySubmitting = false;
   summarySubmitError = '';
@@ -611,7 +642,7 @@ async function extractCurrent() {
   if (!extensionMode) return request('/api/sample');
   const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
   const platform = platformForUrl(tab?.url);
-  if (!tab?.id || !platform) throw new Error('切回抖音、B 站或 YouTube 视频页，侧栏会自动识别。');
+  if (!tab?.id || !platform) throw new Error('切回抖音、B 站、YouTube 或 X 视频页，侧栏会自动识别。');
   const results = await chrome.scripting.executeScript({
     target: {tabId: tab.id},
     world: 'MAIN',
@@ -682,6 +713,10 @@ function renderJob(job) {
 
 async function subscribeJob(id, epoch) {
   clearTimeout(pollTimer);
+  clearTimeout(videoDownloadTimer);
+  videoDownloadTimer = null;
+  videoDownloadingId = '';
+  setVideoDownloadStatus('');
   closeStream();
   if (!token || typeof ReadableStream === 'undefined') {
     return poll(id, epoch);
@@ -1019,6 +1054,73 @@ async function watchCurrent() {
   } finally {
     watching = false;
   }
+}
+
+async function pollVideoDownload(id, epoch) {
+  clearTimeout(videoDownloadTimer);
+  try {
+    const dl = await request('/api/download-video/' + encodeURIComponent(id));
+    if (!session.accepts(epoch, id)) return;
+    if (dl.state === 'done') {
+      videoDownloadingId = '';
+      const sizeStr = formatBytes(dl.sizeBytes);
+      setVideoDownloadStatus(`已下载：${dl.filename}${sizeStr ? ` (${sizeStr})` : ''}`);
+      updateButtons();
+      return;
+    }
+    if (dl.state === 'error') {
+      videoDownloadingId = '';
+      setVideoDownloadStatus(dl.error || '视频下载失败。', true);
+      updateButtons();
+      return;
+    }
+    setVideoDownloadStatus(dl.message || '正在下载原视频…');
+    videoDownloadTimer = setTimeout(() => pollVideoDownload(id, epoch), 1200);
+  } catch (e) {
+    if (!session.accepts(epoch, id)) return;
+    videoDownloadingId = '';
+    setVideoDownloadStatus(e.message || '无法查询下载进度。', true);
+    updateButtons();
+  }
+}
+
+if ($('download-video')) {
+  $('download-video').onclick = async () => {
+    const v = session.current;
+    const epoch = session.epoch;
+    if (!v || !canDownloadVideo(v) || videoDownloadingId === v.id) return;
+    videoDownloadingId = v.id;
+    setVideoDownloadStatus('正在准备下载原视频…');
+    updateButtons();
+    try {
+      const payload = {
+        id: v.id,
+        platform: platformOf(v),
+        url: v.url || '',
+        title: v.title || '视频',
+        author: v.author || '',
+        duration: Number(v.duration || 0),
+        ...(Number.isInteger(v.sourceTabId) ? {sourceTabId: v.sourceTabId} : {}),
+      };
+      let dl;
+      if (extensionMode) {
+        const res = await chrome.runtime.sendMessage({type: 'download-video', ...payload});
+        if (res?.error) throw new Error(res.error);
+        dl = res?.download;
+      } else {
+        dl = await request('/api/download-video', {video: payload});
+      }
+      if (!session.accepts(epoch, v.id)) return;
+      if (!dl) throw new Error('未能启动视频下载，请在 chrome://extensions 重新加载影读。');
+      setVideoDownloadStatus(dl.message || '正在下载原视频…');
+      videoDownloadTimer = setTimeout(() => pollVideoDownload(v.id, epoch), 1000);
+    } catch (e) {
+      if (!session.accepts(epoch, v.id)) return;
+      videoDownloadingId = '';
+      setVideoDownloadStatus(e.message || '视频下载失败。', true);
+      updateButtons();
+    }
+  };
 }
 
 $('read').onclick = readCurrent;
@@ -1366,6 +1468,12 @@ function fillSummarySettings(c) {
   if ($('export-dir')) $('export-dir').value = c.exportDir || '';
   if ($('export-transcript-dir')) $('export-transcript-dir').value = c.exportTranscriptDir || '';
   if ($('export-summary-dir')) $('export-summary-dir').value = c.exportSummaryDir || '';
+  if ($('video-download-dir')) {
+    $('video-download-dir').value = c.videoDownloadDir || '';
+    if (c.defaultVideoDownloadDir) {
+      $('video-download-dir').placeholder = `默认：${c.defaultVideoDownloadDir}`;
+    }
+  }
   syncExportSplitVisibility();
 }
 
@@ -1419,7 +1527,7 @@ async function loadSummarySettings() {
   }
 }
 
-function bindFolderPicker(btnId, inputId) {
+function bindFolderPicker(btnId, inputId, prompt = '') {
   const btn = $(btnId);
   if (!btn) return;
   btn.onclick = async () => {
@@ -1427,7 +1535,7 @@ function bindFolderPicker(btnId, inputId) {
     btn.disabled = true;
     configStatus('正在打开系统文件夹选择器…');
     try {
-      const res = await request('/api/pick-folder', {}, 125000);
+      const res = await request('/api/pick-folder', prompt ? {prompt} : {}, 125000);
       if (res?.ok && res.path) {
         if ($(inputId)) $(inputId).value = res.path;
         configDirty = true;
@@ -1448,6 +1556,7 @@ function bindFolderPicker(btnId, inputId) {
 bindFolderPicker('pick-export-dir', 'export-dir');
 bindFolderPicker('pick-export-transcript-dir', 'export-transcript-dir');
 bindFolderPicker('pick-export-summary-dir', 'export-summary-dir');
+bindFolderPicker('pick-video-download-dir', 'video-download-dir', '选择影读视频下载文件夹');
 
 function draftSummarySettings() {
   return {
@@ -1461,6 +1570,7 @@ function draftSummarySettings() {
     exportDir: $('export-dir')?.value?.trim() || '',
     exportTranscriptDir: $('export-transcript-dir')?.value?.trim() || '',
     exportSummaryDir: $('export-summary-dir')?.value?.trim() || '',
+    videoDownloadDir: $('video-download-dir')?.value?.trim() || '',
   };
 }
 

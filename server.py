@@ -44,7 +44,9 @@ BAOCUT = os.environ.get('READER_BAOCUT', '/Applications/BaoCut.app/Contents/MacO
 ORIGIN = 'http://127.0.0.1:8765'
 LOCAL_ORIGINS = {ORIGIN, 'http://localhost:8765'}
 MAX_AUDIO = 128 * 1024 * 1024
+MAX_VIDEO = 1024 * 1024 * 1024
 JOBS: dict[str, dict] = {}
+VIDEO_DOWNLOADS: dict[str, dict] = {}
 CANCEL_EVENTS: dict[str, threading.Event] = {}
 JOB_SUBSCRIBERS: dict[str, list[queue.Queue]] = {}
 LOCK = threading.Lock()
@@ -53,6 +55,7 @@ CONFIG_LOCK = threading.RLock()
 SUB_LOCK = threading.Lock()
 POOL = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 SUMMARY_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+DOWNLOAD_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 TOKEN = ''
 
 STATIC_PATHS = {
@@ -68,6 +71,7 @@ STATIC_PATHS = {
     '/reader.js': 'reader.js',
     '/bilibili.js': 'bilibili.js',
     '/youtube.js': 'youtube.js',
+    '/x.js': 'x.js',
     '/platforms.js': 'platforms.js',
     '/icons/icon-16.png': 'icons/icon-16.png',
     '/icons/icon-32.png': 'icons/icon-32.png',
@@ -96,10 +100,12 @@ def tracked_work(fn):
 
 def active_tasks():
     # Caller holds LOCK. Workers cover the transition from ASR to auto-summary.
-    return sum(
+    job_count = sum(
         j.get('state') in ('queued', 'running') or j.get('summaryState') in ('queued', 'running')
         for j in JOBS.values()
     )
+    dl_count = sum(d.get('state') in ('queued', 'running') for d in VIDEO_DOWNLOADS.values())
+    return job_count + dl_count
 
 
 def write_private_text(path: Path, text: str):
@@ -206,6 +212,14 @@ def validate_video(v: dict) -> dict:
         canonical = f"https://www.douyin.com/video/{v['id']}"
     elif platform == 'youtube' and re.fullmatch(r'yt_[A-Za-z0-9_-]{11}', v['id']):
         canonical = f"https://www.youtube.com/watch?v={v['id'][3:]}"
+    elif platform == 'x' and re.fullmatch(r'x_\d{10,22}', v['id']):
+        raw_u = v.get('url')
+        if isinstance(raw_u, str) and raw_u.strip():
+            p_check, id_check, canonical = media_resolver.infer_platform_from_url(raw_u)
+            if p_check != 'x' or id_check != v['id']:
+                canonical = f"https://x.com/i/status/{v['id'][2:]}"
+        else:
+            canonical = f"https://x.com/i/status/{v['id'][2:]}"
     elif platform == 'xiaohongshu' and re.fullmatch(r'xhs_[A-Za-z0-9]{16,32}', v['id']):
         canonical = f"https://www.xiaohongshu.com/explore/{v['id'][4:]}"
     elif platform == 'web' and re.fullmatch(r'web_[0-9a-f]{16}', v['id']) and isinstance(v.get('url'), str):
@@ -225,7 +239,7 @@ def validate_video(v: dict) -> dict:
         if any(not isinstance(a, dict) or not isinstance(a.get('url'), str) for a in raw_sources[:4]):
             raise ValueError('媒体地址格式无效。')
         sources = [{'url': check_media_url(a['url'], platform)} for a in raw_sources[:4]]
-    elif not subtitles and platform not in ('youtube', 'bilibili', 'xiaohongshu', 'web'):
+    elif not subtitles and platform not in ('youtube', 'bilibili', 'x', 'xiaohongshu', 'web'):
         raise ValueError('这条视频没有可用的音轨或视频源。请重新读取，直播和图文暂不支持。')
 
     duration = float(v.get('duration', 0))
@@ -268,12 +282,25 @@ def validate_video(v: dict) -> dict:
 
 def _canonical_job_url(job: dict) -> str:
     jid = job.get('id', '')
-    platform = job.get('platform') or ('bilibili' if jid.startswith('bili_') else 'youtube' if jid.startswith('yt_') else 'xiaohongshu' if jid.startswith('xhs_') else 'web' if jid.startswith('web_') else 'douyin')
+    platform = job.get('platform') or (
+        'bilibili' if jid.startswith('bili_') else
+        'youtube' if jid.startswith('yt_') else
+        'x' if jid.startswith('x_') else
+        'xiaohongshu' if jid.startswith('xhs_') else
+        'web' if jid.startswith('web_') else
+        'douyin'
+    )
     if platform == 'bilibili' and job.get('bvid'):
         part = job.get('part', 1)
         return f"https://www.bilibili.com/video/{job['bvid']}/?p={part}"
     if platform == 'youtube' and jid.startswith('yt_'):
         return f"https://www.youtube.com/watch?v={jid[3:]}"
+    if platform == 'x' and jid.startswith('x_'):
+        raw_x = str(job.get('url') or '')
+        ux = urlparse(raw_x)
+        if ux.scheme == 'https' and ux.hostname in ('x.com', 'twitter.com'):
+            return raw_x
+        return f"https://x.com/i/status/{jid[2:]}"
     if platform == 'xiaohongshu' and jid.startswith('xhs_'):
         return f"https://www.xiaohongshu.com/explore/{jid[4:]}"
     if platform == 'douyin' and re.fullmatch(r'\d{15,22}', jid):
@@ -293,14 +320,22 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def download_audio(video: dict, output: Path, cancel_event: threading.Event | None = None):
-    platform = video.get('platform', 'douyin')
+def _download_media_stream(
+    sources: list[dict],
+    platform: str,
+    output: Path,
+    max_bytes: int = MAX_AUDIO,
+    timeout_s: int = 180,
+    file_mode: int = 0o600,
+    cancel_event: threading.Event | None = None,
+    label: str = '媒体',
+):
     referer = media_resolver.PLATFORMS.get(platform, {}).get('referer') or 'https://www.douyin.com/'
     opener = urllib.request.build_opener(SafeRedirect(platform))
     output = Path(output)
-    output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = output.with_name(f'{output.name}.{os.getpid()}.{threading.get_ident()}.tmp')
-    for source in video['audioSources']:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    tmp = output.with_name(f'.{output.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    for source in sources:
         if cancel_event and cancel_event.is_set():
             raise asr_engine.ASRCancelledError('已取消任务。')
         try:
@@ -308,28 +343,28 @@ def download_audio(video: dict, output: Path, cancel_event: threading.Event | No
                 check_media_url(source['url'], platform),
                 headers={'Referer': referer, 'User-Agent': 'Mozilla/5.0'},
             )
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, file_mode)
             with opener.open(req, timeout=30) as response, os.fdopen(fd, 'wb') as dst:
-                os.fchmod(dst.fileno(), 0o600)
+                os.fchmod(dst.fileno(), file_mode)
                 raw_len = response.headers.get('Content-Length')
                 expected_len = int(raw_len) if raw_len and raw_len.isdigit() else 0
-                if expected_len > MAX_AUDIO:
-                    raise _PermanentDownloadError('音频超过验证版 128 MB 上限。')
+                if expected_len > max_bytes:
+                    raise _PermanentDownloadError(f'{label}超过 {max_bytes // (1024 * 1024)} MB 上限。')
                 total = 0
                 start = time.monotonic()
                 while chunk := response.read(1024 * 1024):
                     if cancel_event and cancel_event.is_set():
                         raise asr_engine.ASRCancelledError('已取消任务。')
                     total += len(chunk)
-                    if total > MAX_AUDIO:
-                        raise _PermanentDownloadError('音频超过验证版 128 MB 上限。')
-                    if time.monotonic() - start > 180:
-                        raise _PermanentDownloadError('音频下载时间超过 180 秒上限。')
+                    if total > max_bytes:
+                        raise _PermanentDownloadError(f'{label}超过 {max_bytes // (1024 * 1024)} MB 上限。')
+                    if time.monotonic() - start > timeout_s:
+                        raise _PermanentDownloadError(f'{label}下载时间超过 {timeout_s} 秒上限。')
                     dst.write(chunk)
                 if total < 100:
-                    raise ValueError('音频响应为空。')
+                    raise ValueError(f'{label}响应为空。')
                 if expected_len > 0 and total != expected_len:
-                    raise OSError('音频下载不完整。')
+                    raise OSError(f'{label}下载不完整。')
             tmp.replace(output)
             return
         except (_PermanentDownloadError, asr_engine.ASRCancelledError):
@@ -340,7 +375,20 @@ def download_audio(video: dict, output: Path, cancel_event: threading.Event | No
             continue
         finally:
             tmp.unlink(missing_ok=True)
-    raise ValueError('音轨下载失败，地址可能已过期。请回到原视频页面重新读取，再生成全文。')
+    raise ValueError(f'{label}下载失败，地址可能已过期。请回到原视频页面重新读取后再试。')
+
+
+def download_audio(video: dict, output: Path, cancel_event: threading.Event | None = None):
+    _download_media_stream(
+        video['audioSources'],
+        video.get('platform', 'douyin'),
+        Path(output),
+        max_bytes=MAX_AUDIO,
+        timeout_s=180,
+        file_mode=0o600,
+        cancel_event=cancel_event,
+        label='音轨',
+    )
 
 
 def parse_cli_output(output: str) -> dict:
@@ -429,8 +477,10 @@ def discover_obsidian_vaults() -> list[dict]:
     return out
 
 
-def pick_local_folder() -> dict:
-    script = 'POSIX path of (choose folder with prompt "选择影读 Markdown 导出文件夹（如 Obsidian 目录）")'
+def pick_local_folder(prompt: str | None = None) -> dict:
+    default_prompt = '选择影读 Markdown 导出文件夹（如 Obsidian 目录）'
+    safe_prompt = re.sub(r'["\\\r\n\x00-\x1f\x7f]', '', str(prompt or '')).strip()[:60] or default_prompt
+    script = f'POSIX path of (choose folder with prompt "{safe_prompt}")'
     try:
         completed = subprocess.run(
             ['/usr/bin/osascript', '-e', script],
@@ -631,7 +681,7 @@ def process(video: dict):
         # 1. Subtitle-first fallback via yt-dlp when URL-backed (YouTube/Bilibili/Web).
         transcript = ''
         extra_fields: dict = {}
-        if video.get('url') and video.get('platform') in ('youtube', 'bilibili', 'web', 'xiaohongshu') and not _should_use_baocut_cli():
+        if video.get('url') and video.get('platform') in ('youtube', 'bilibili', 'x', 'web', 'xiaohongshu') and not _should_use_baocut_cli():
             if media_resolver.ytdlp_available() and not video.get('audioSources'):
                 update_job(id, state='running', message='正在检查官方字幕…')
                 publish_event(id, 'progress', {'state': 'running', 'message': '正在检查官方字幕…'})
@@ -894,6 +944,7 @@ def load_summary_config() -> dict:
             'exportSplit': False,
             'exportTranscriptDir': '',
             'exportSummaryDir': '',
+            'videoDownloadDir': '',
             'revision': 'environment',
             'source': 'environment',
         }
@@ -927,10 +978,15 @@ def public_summary_config(config=None) -> dict:
             'exportSplit': False,
             'exportTranscriptDir': '',
             'exportSummaryDir': '',
+            'videoDownloadDir': '',
             'revision': '',
             'source': 'local',
         }.items()
-    } | {'hasKey': bool(c.get('apiKey')), 'configured': configured}
+    } | {
+        'hasKey': bool(c.get('apiKey')),
+        'configured': configured,
+        'defaultVideoDownloadDir': str((Path.home() / 'Downloads').resolve()),
+    }
 
 
 def _validate_optional_dir(raw_value, label: str) -> str:
@@ -973,6 +1029,8 @@ def prepare_summary_config(data: dict) -> dict:
     raw_s_dir = data.get('exportSummaryDir', '') if 'exportSummaryDir' in data else old.get('exportSummaryDir', '')
     export_transcript_dir = _validate_optional_dir(raw_t_dir, '文字稿导出目录')
     export_summary_dir = _validate_optional_dir(raw_s_dir, '摘要导出目录')
+    raw_v_dir = data.get('videoDownloadDir', '') if 'videoDownloadDir' in data else old.get('videoDownloadDir', '')
+    video_download_dir = _validate_optional_dir(raw_v_dir, '视频下载目录')
 
     result = {
         'enabled': data['enabled'],
@@ -985,6 +1043,7 @@ def prepare_summary_config(data: dict) -> dict:
         'exportSplit': export_split,
         'exportTranscriptDir': export_transcript_dir,
         'exportSummaryDir': export_summary_dir,
+        'videoDownloadDir': video_download_dir,
         'revision': secrets.token_urlsafe(18),
     }
     if result['enabled']:
@@ -997,6 +1056,214 @@ def save_summary_config(data: dict) -> dict:
         config = prepare_summary_config(data)
         write_private_text(DATA / 'summary-config.json', json.dumps(config, ensure_ascii=False, indent=2))
     return public_summary_config(config)
+
+
+def _validate_download_video_request(data: dict) -> dict:
+    raw = data.get('video') if isinstance(data.get('video'), dict) else data
+    vid = str(raw.get('id') or '').strip()
+    if not valid_video_id(vid):
+        raise ValueError('视频编号无效，无法下载。')
+    platform = str(raw.get('platform') or '').strip()
+    if not platform:
+        platform = (
+            'bilibili' if vid.startswith('bili_') else
+            'youtube' if vid.startswith('yt_') else
+            'x' if vid.startswith('x_') else
+            'douyin'
+        )
+    if platform not in ('douyin', 'bilibili', 'youtube', 'x'):
+        raise ValueError('当前视频下载暂仅支持抖音、B 站、YouTube 和 X。')
+
+    raw_url = str(raw.get('url') or '').strip()
+    if platform == 'douyin' and re.fullmatch(r'\d{15,22}', vid):
+        canonical_url = f'https://www.douyin.com/video/{vid}'
+    elif platform == 'bilibili' and vid.startswith('bili_'):
+        parts = vid.split('_')
+        bvid = parts[1] if len(parts) >= 2 else ''
+        part_num = int(raw['part']) if str(raw.get('part', '')).isdigit() else 1
+        canonical_url = f'https://www.bilibili.com/video/{bvid}/?p={part_num}'
+    elif platform == 'youtube' and vid.startswith('yt_'):
+        canonical_url = f'https://www.youtube.com/watch?v={vid[3:]}'
+    elif platform == 'x' and vid.startswith('x_'):
+        if raw_url:
+            p_check, id_check, canonical_url = media_resolver.infer_platform_from_url(raw_url)
+            if p_check != 'x' or id_check != vid:
+                canonical_url = f'https://x.com/i/status/{vid[2:]}'
+        else:
+            canonical_url = f'https://x.com/i/status/{vid[2:]}'
+    else:
+        raise ValueError('视频平台或编号不匹配。')
+
+    def clean_sources(items) -> list[dict]:
+        if not isinstance(items, list):
+            return []
+        out = []
+        for entry in items[:4]:
+            if isinstance(entry, dict) and isinstance(entry.get('url'), str) and entry['url'].strip():
+                out.append({'url': check_media_url(entry['url'].strip(), platform)})
+        return out
+
+    dash_video_sources = clean_sources(raw.get('dashVideoSources'))
+    best_video_sources = clean_sources(raw.get('bestVideoSources'))
+    video_sources = clean_sources(raw.get('videoSources'))
+    best_audio_sources = clean_sources(raw.get('bestAudioSources'))
+    audio_sources = clean_sources(raw.get('audioSources'))
+
+    configured_dir = ''
+    if data.get('dir') is not None:
+        configured_dir = _validate_optional_dir(data.get('dir'), '视频下载目录')
+    else:
+        try:
+            configured_dir = str(load_summary_config().get('videoDownloadDir') or '').strip()
+        except Exception:
+            configured_dir = ''
+    target_dir = Path(configured_dir).expanduser() if configured_dir else (Path.home() / 'Downloads')
+    if not target_dir.is_dir():
+        raise ValueError('视频下载目录不存在，请在设置中重新选择。')
+
+    raw_title = str(raw.get('title') or '视频').replace('\r', ' ').replace('\n', ' ').strip()[:1000]
+    return {
+        'id': vid,
+        'platform': platform,
+        'url': canonical_url,
+        'title': raw_title or '视频',
+        'targetDir': str(target_dir.resolve()),
+        'dashVideoSources': dash_video_sources,
+        'videoSources': best_video_sources or video_sources,
+        'audioSources': best_audio_sources or audio_sources,
+    }
+
+
+@tracked_work
+def _run_video_download(req: dict):
+    vid = req['id']
+    platform = req['platform']
+    label = media_resolver.PLATFORMS.get(platform, {}).get('label', '视频')
+    safe_title = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', '_', req['title']).strip('. ')[:40] or '视频'
+    target_dir = Path(req['targetDir'])
+    final_path = target_dir / f'{label}-{safe_title}-{vid}.mp4'
+    tmp_v = target_dir / f'.{vid}.video.tmp'
+    tmp_a = target_dir / f'.{vid}.audio.tmp'
+    tmp_mux = target_dir / f'.{vid}.mux.tmp.mp4'
+
+    def set_state(**fields):
+        with LOCK:
+            if vid in VIDEO_DOWNLOADS:
+                VIDEO_DOWNLOADS[vid].update(fields)
+
+    try:
+        set_state(state='running', message='正在下载原视频…', error='')
+        if platform == 'douyin' and req['videoSources']:
+            _download_media_stream(
+                req['videoSources'],
+                'douyin',
+                final_path,
+                max_bytes=MAX_VIDEO,
+                timeout_s=600,
+                file_mode=0o644,
+                label='视频',
+            )
+        elif platform == 'bilibili' and req['dashVideoSources'] and req['audioSources']:
+            ffmpeg = shutil.which('ffmpeg')
+            if not ffmpeg:
+                raise ValueError('B 站 DASH 音视频合并需要本机安装 ffmpeg。')
+            _download_media_stream(
+                req['dashVideoSources'],
+                'bilibili',
+                tmp_v,
+                max_bytes=MAX_VIDEO,
+                timeout_s=600,
+                file_mode=0o600,
+                label='视频轨',
+            )
+            _download_media_stream(
+                req['audioSources'],
+                'bilibili',
+                tmp_a,
+                max_bytes=MAX_AUDIO,
+                timeout_s=300,
+                file_mode=0o600,
+                label='音频轨',
+            )
+            set_state(message='正在合并音视频…')
+            merged = subprocess.run(
+                [
+                    ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error',
+                    '-y', '-i', str(tmp_v), '-i', str(tmp_a),
+                    '-c', 'copy', '-movflags', '+faststart', str(tmp_mux),
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            if merged.returncode != 0 or not tmp_mux.is_file():
+                raise ValueError('ffmpeg 合并 B 站音视频失败。')
+            tmp_mux.replace(final_path)
+            try:
+                final_path.chmod(0o644)
+            except OSError:
+                pass
+        elif platform == 'bilibili' and req['videoSources']:
+            _download_media_stream(
+                req['videoSources'],
+                'bilibili',
+                final_path,
+                max_bytes=MAX_VIDEO,
+                timeout_s=600,
+                file_mode=0o644,
+                label='视频',
+            )
+        else:
+            media_resolver.download_video_ytdlp(req['url'], final_path, timeout=600, max_filesize='1G')
+
+        size_bytes = final_path.stat().st_size if final_path.is_file() else 0
+        set_state(
+            state='done',
+            path=str(final_path),
+            filename=final_path.name,
+            sizeBytes=size_bytes,
+            message='下载完成',
+            finishedAt=time.time(),
+        )
+    except Exception as exc:
+        set_state(
+            state='error',
+            error=str(exc) or '视频下载失败。',
+            message='下载失败',
+            finishedAt=time.time(),
+        )
+    finally:
+        for p in (tmp_v, tmp_a, tmp_mux):
+            p.unlink(missing_ok=True)
+
+
+def submit_video_download(data: dict) -> dict:
+    req = _validate_download_video_request(data)
+    vid = req['id']
+    with LOCK:
+        if STOPPING.is_set():
+            raise ValueError('本机服务正在重启，请稍后重试。')
+        existing = VIDEO_DOWNLOADS.get(vid)
+        if existing and existing.get('state') in ('queued', 'running'):
+            return existing.copy()
+        entry = {
+            'id': vid,
+            'platform': req['platform'],
+            'title': req['title'],
+            'targetDir': req['targetDir'],
+            'state': 'queued',
+            'message': '正在排队下载…',
+            'error': '',
+            'path': '',
+            'filename': '',
+            'sizeBytes': 0,
+            'createdAt': time.time(),
+        }
+        VIDEO_DOWNLOADS[vid] = entry
+        snapshot = entry.copy()
+    DOWNLOAD_POOL.submit(_run_video_download, req)
+    return snapshot
 
 
 def summary_config() -> tuple[str, str]:
@@ -1698,6 +1965,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, json.loads((DATA / 'sample.json').read_text()))
             except (OSError, ValueError):
                 self.send_json(500, {'error': '测试样本文件损坏。'})
+        elif req_path.startswith('/api/download-video/'):
+            vid = req_path.removeprefix('/api/download-video/')
+            with LOCK:
+                item = VIDEO_DOWNLOADS.get(vid)
+                result = item.copy() if item else None
+            self.send_json(200 if result else 404, result or {'error': '下载任务不存在。'})
         elif req_path.startswith('/api/jobs/') and req_path.endswith('/stream'):
             job_id = req_path[len('/api/jobs/'):-len('/stream')]
             self._stream_job(job_id)
@@ -1760,8 +2033,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(202, submit_from_url(data))
                 else:
                     raise ValueError('缺少视频信息或链接。')
+            elif req_path == '/api/download-video':
+                self.send_json(202, submit_video_download(data))
             elif req_path == '/api/pick-folder':
-                self.send_json(200, pick_local_folder())
+                self.send_json(200, pick_local_folder(data.get('prompt')))
             elif req_path.startswith('/api/jobs/') and req_path.endswith('/export-obsidian'):
                 job_id = req_path[len('/api/jobs/'):-len('/export-obsidian')]
                 with LOCK:

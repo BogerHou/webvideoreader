@@ -38,7 +38,7 @@ PORT = int(os.environ.get('READER_HELPER_PORT', '8765'))
 BASE = f'http://127.0.0.1:{PORT}'
 ID_PATTERN = re.compile(r'[a-p]{32}')
 EXTENSION_FILES = ('manifest.json', 'background.js', 'connection.js', 'extract.js', 'bilibili.js',
-                   'youtube.js', 'platforms.js', 'reader.js', 'panel.html', 'panel.js', 'panel.css',
+                   'youtube.js', 'x.js', 'platforms.js', 'reader.js', 'panel.html', 'panel.js', 'panel.css',
                    'reader-view.html', 'reader-view.js', 'reader-view.css',
                    'icons/icon-16.png', 'icons/icon-32.png', 'icons/icon-48.png', 'icons/icon-128.png')
 

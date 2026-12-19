@@ -32,6 +32,12 @@ PLATFORMS = {
         'referer': 'https://www.youtube.com/',
         'id_regex': re.compile(r'yt_[A-Za-z0-9_-]{11}'),
     },
+    'x': {
+        'label': 'X',
+        'hosts': (),
+        'referer': 'https://x.com/',
+        'id_regex': re.compile(r'x_\d{10,22}'),
+    },
     'xiaohongshu': {
         'label': '小红书',
         'hosts': (),
@@ -50,6 +56,7 @@ _VALID_ID_RE = re.compile(
     r'(?:\d{15,22}'
     r'|bili_BV[A-Za-z0-9]{10}_[1-9]\d{0,19}'
     r'|yt_[A-Za-z0-9_-]{11}'
+    r'|x_\d{10,22}'
     r'|xhs_[A-Za-z0-9]{16,32}'
     r'|web_[0-9a-f]{16})'
 )
@@ -96,6 +103,17 @@ def infer_platform_from_url(raw_url: str) -> tuple[str, str, str]:
         vid = modal if re.fullmatch(r'\d{15,22}', modal) else (m.group(1) if m else '')
         if vid:
             return 'douyin', vid, f'https://www.douyin.com/video/{vid}'
+
+    if host in ('x.com', 'www.x.com', 'twitter.com', 'www.twitter.com', 'mobile.x.com', 'mobile.twitter.com'):
+        i_match = re.match(r'^/i/(?:web/)?status/(\d{10,22})(?:/|$)', parsed.path)
+        u_match = re.match(r'^/([^/]+)/status/(\d{10,22})(?:/|$)', parsed.path)
+        if i_match:
+            sid = i_match.group(1)
+            return 'x', f'x_{sid}', f'https://x.com/i/status/{sid}'
+        if u_match:
+            user, sid = u_match.group(1), u_match.group(2)
+            canonical = f'https://x.com/i/status/{sid}' if user == 'i' else f'https://x.com/{user}/status/{sid}'
+            return 'x', f'x_{sid}', canonical
 
     if host in ('www.xiaohongshu.com', 'xiaohongshu.com'):
         m = re.match(r'^/(?:explore|discovery/item)/([A-Za-z0-9]{16,32})(?:/|$)', parsed.path)
@@ -396,6 +414,60 @@ def download_audio_ytdlp(
         if not candidates:
             raise ValueError('yt-dlp 未产生可用音频文件。')
         candidates[0].replace(output_path)
+        return output_path
+    finally:
+        for leftover in output_path.parent.glob(tmp_prefix.name + '*'):
+            leftover.unlink(missing_ok=True)
+
+
+def download_video_ytdlp(
+    url: str,
+    output_path: Path,
+    cancel_event=None,
+    timeout: int = 600,
+    max_filesize: str = '1G',
+) -> Path:
+    ytdlp = shutil.which('yt-dlp')
+    if not ytdlp:
+        raise ValueError('缺少 yt-dlp，无法下载该平台视频。')
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_prefix = output_path.with_name(f'.{output_path.stem}.ytdlp.tmp')
+    for old in output_path.parent.glob(tmp_prefix.name + '*'):
+        old.unlink(missing_ok=True)
+    try:
+        completed = _run_cancellable(
+            [
+                ytdlp,
+                '--no-playlist',
+                '--max-filesize', max_filesize,
+                '--merge-output-format', 'mp4',
+                '-f', 'bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best',
+                '-o', f'{tmp_prefix}.%(ext)s',
+                '--', url,
+            ],
+            timeout=timeout,
+            cancel_event=cancel_event,
+        )
+        if completed.returncode != 0:
+            err = (completed.stderr or '').strip()
+            if re.search(r'private|protected|login|cookies|sign in|NSFW|age', err, re.IGNORECASE):
+                raise ValueError('yt-dlp 下载失败：该视频可能需要登录或受权限限制。')
+            raise ValueError('yt-dlp 下载视频失败，请确认原视频可正常播放。')
+        candidates = [
+            p for p in output_path.parent.glob(tmp_prefix.name + '.*')
+            if p.is_file() and not p.name.endswith('.part') and not p.name.endswith('.ytdl')
+        ]
+        if not candidates:
+            raise ValueError('yt-dlp 未产生可用视频文件。')
+        # Prefer merged mp4 if multiple files exist temporarily.
+        mp4s = [p for p in candidates if p.suffix.lower() == '.mp4']
+        chosen = mp4s[0] if mp4s else candidates[0]
+        chosen.replace(output_path)
+        try:
+            output_path.chmod(0o644)
+        except OSError:
+            pass
         return output_path
     finally:
         for leftover in output_path.parent.glob(tmp_prefix.name + '*'):

@@ -245,7 +245,19 @@
         </div>
       </div>
       <h2 id="title"></h2>
-      <p id="video-download-status" class="video-dl-status muted" role="status" hidden></p>
+      <div id="video-download-box" class="video-dl-box" hidden>
+        <div class="video-dl-top">
+          <span id="video-download-status" class="video-dl-status" role="status"></span>
+          <span id="video-download-meta" class="video-dl-meta"></span>
+        </div>
+        <div id="video-download-bar" class="video-dl-bar" hidden>
+          <div id="video-download-fill" class="video-dl-fill"></div>
+        </div>
+        <div class="video-dl-actions">
+          <button id="cancel-video-download" class="text-button danger-text" hidden>取消下载</button>
+          <button id="reveal-video-download" class="text-button" hidden>在访达中显示</button>
+        </div>
+      </div>
       <details id="video-details">
         <summary>视频详情 <span aria-hidden="true">⌄</span></summary>
         <p id="description"></p>

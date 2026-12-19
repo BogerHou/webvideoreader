@@ -47,6 +47,7 @@ MAX_AUDIO = 128 * 1024 * 1024
 MAX_VIDEO = 1024 * 1024 * 1024
 JOBS: dict[str, dict] = {}
 VIDEO_DOWNLOADS: dict[str, dict] = {}
+DOWNLOAD_CANCEL_EVENTS: dict[str, threading.Event] = {}
 CANCEL_EVENTS: dict[str, threading.Event] = {}
 JOB_SUBSCRIBERS: dict[str, list[queue.Queue]] = {}
 LOCK = threading.Lock()
@@ -329,6 +330,7 @@ def _download_media_stream(
     file_mode: int = 0o600,
     cancel_event: threading.Event | None = None,
     label: str = '媒体',
+    on_progress=None,
 ):
     referer = media_resolver.PLATFORMS.get(platform, {}).get('referer') or 'https://www.douyin.com/'
     opener = urllib.request.build_opener(SafeRedirect(platform))
@@ -352,15 +354,42 @@ def _download_media_stream(
                     raise _PermanentDownloadError(f'{label}超过 {max_bytes // (1024 * 1024)} MB 上限。')
                 total = 0
                 start = time.monotonic()
+                last_emit = 0.0
                 while chunk := response.read(1024 * 1024):
                     if cancel_event and cancel_event.is_set():
                         raise asr_engine.ASRCancelledError('已取消任务。')
                     total += len(chunk)
                     if total > max_bytes:
                         raise _PermanentDownloadError(f'{label}超过 {max_bytes // (1024 * 1024)} MB 上限。')
-                    if time.monotonic() - start > timeout_s:
+                    elapsed = max(0.001, time.monotonic() - start)
+                    if elapsed > timeout_s:
                         raise _PermanentDownloadError(f'{label}下载时间超过 {timeout_s} 秒上限。')
                     dst.write(chunk)
+                    if on_progress and (time.monotonic() - last_emit >= 0.35 or (expected_len > 0 and total >= expected_len)):
+                        last_emit = time.monotonic()
+                        speed = total / elapsed
+                        pct = min(100.0, total / expected_len * 100.0) if expected_len > 0 else None
+                        eta = int((expected_len - total) / speed) if (expected_len > 0 and speed > 0) else None
+                        parts = [f'正在下载{label} {pct:.0f}%' if pct is not None else f'正在下载{label}']
+                        if expected_len > 0:
+                            parts.append(f'{media_resolver._fmt_bytes(total)} / {media_resolver._fmt_bytes(expected_len)}')
+                        else:
+                            parts.append(media_resolver._fmt_bytes(total))
+                        parts.append(f'{media_resolver._fmt_bytes(speed)}/s')
+                        if eta is not None and eta >= 0:
+                            parts.append(f'剩余 {media_resolver._fmt_eta(eta)}')
+                        try:
+                            on_progress({
+                                'stage': 'downloading',
+                                'percent': round(pct, 1) if pct is not None else None,
+                                'downloadedBytes': total,
+                                'totalBytes': expected_len,
+                                'speedBps': int(speed),
+                                'etaSeconds': eta,
+                                'message': ' · '.join(parts),
+                            })
+                        except Exception:
+                            pass
                 if total < 100:
                     raise ValueError(f'{label}响应为空。')
                 if expected_len > 0 and total != expected_len:
@@ -378,7 +407,7 @@ def _download_media_stream(
     raise ValueError(f'{label}下载失败，地址可能已过期。请回到原视频页面重新读取后再试。')
 
 
-def download_audio(video: dict, output: Path, cancel_event: threading.Event | None = None):
+def download_audio(video: dict, output: Path, cancel_event: threading.Event | None = None, on_progress=None):
     _download_media_stream(
         video['audioSources'],
         video.get('platform', 'douyin'),
@@ -388,6 +417,7 @@ def download_audio(video: dict, output: Path, cancel_event: threading.Event | No
         file_mode=0o600,
         cancel_event=cancel_event,
         label='音轨',
+        on_progress=on_progress,
     )
 
 
@@ -657,11 +687,16 @@ def _run_baocut_pipeline(id: str, video: dict, audio: Path) -> tuple[str, dict]:
     return transcript, {'auditExitCode': audit.returncode, 'transcriptSource': 'asr-baocut'}
 
 
-def _call_download_audio(video: dict, output: Path, cancel_event: threading.Event | None):
+def _call_download_audio(video: dict, output: Path, cancel_event: threading.Event | None, on_progress=None):
     try:
         sig = inspect.signature(download_audio)
+        kwargs = {}
         if 'cancel_event' in sig.parameters:
-            return download_audio(video, output, cancel_event=cancel_event)
+            kwargs['cancel_event'] = cancel_event
+        if 'on_progress' in sig.parameters and on_progress is not None:
+            kwargs['on_progress'] = on_progress
+        if kwargs:
+            return download_audio(video, output, **kwargs)
     except (TypeError, ValueError):
         pass
     return download_audio(video, output)
@@ -697,6 +732,19 @@ def process(video: dict):
                     extra_fields = {'transcriptSource': 'subtitle'}
 
         if not transcript:
+            def on_dl_progress(info: dict):
+                msg = info.get('message') or '正在获取音轨…'
+                with LOCK:
+                    if id in JOBS:
+                        JOBS[id]['message'] = msg
+                        if info.get('percent') is not None:
+                            JOBS[id]['downloadPercent'] = info['percent']
+                publish_event(id, 'progress', {
+                    'state': 'running',
+                    'message': msg,
+                    'downloadPercent': info.get('percent'),
+                })
+
             update_job(id, state='running', message='正在获取完整音轨…')
             publish_event(id, 'progress', {'state': 'running', 'message': '正在获取完整音轨…'})
             if video.get('audioSources'):
@@ -708,7 +756,7 @@ def process(video: dict):
                     try:
                         update_job(id, message='未发现独立音轨，正在下载同一视频并提取声音…')
                         publish_event(id, 'progress', {'state': 'running', 'message': '未发现独立音轨，正在下载同一视频并提取声音…'})
-                        _call_download_audio(video, media, cancel_event)
+                        _call_download_audio(video, media, cancel_event, on_progress=on_dl_progress)
                         converted = subprocess.run(
                             [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error',
                              '-y', '-i', str(media), '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'aac', str(audio)],
@@ -720,9 +768,9 @@ def process(video: dict):
                     finally:
                         media.unlink(missing_ok=True)
                 else:
-                    _call_download_audio(video, audio, cancel_event)
+                    _call_download_audio(video, audio, cancel_event, on_progress=on_dl_progress)
             else:
-                media_resolver.download_audio_ytdlp(video['url'], audio, cancel_event=cancel_event)
+                media_resolver.download_audio_ytdlp(video['url'], audio, cancel_event=cancel_event, on_progress=on_dl_progress)
                 audio.chmod(0o600)
 
             if cancel_event.is_set():
@@ -1145,14 +1193,31 @@ def _run_video_download(req: dict):
     tmp_v = target_dir / f'.{vid}.video.tmp'
     tmp_a = target_dir / f'.{vid}.audio.tmp'
     tmp_mux = target_dir / f'.{vid}.mux.tmp.mp4'
+    start_mono = time.monotonic()
+
+    with LOCK:
+        cancel_event = DOWNLOAD_CANCEL_EVENTS.setdefault(vid, threading.Event())
 
     def set_state(**fields):
         with LOCK:
             if vid in VIDEO_DOWNLOADS:
                 VIDEO_DOWNLOADS[vid].update(fields)
 
+    def on_progress(info: dict):
+        set_state(
+            stage=info.get('stage') or 'downloading',
+            percent=info.get('percent'),
+            downloadedBytes=info.get('downloadedBytes', 0),
+            totalBytes=info.get('totalBytes', 0),
+            speedBps=info.get('speedBps', 0),
+            etaSeconds=info.get('etaSeconds'),
+            message=info.get('message') or '正在下载原视频…',
+        )
+
     try:
-        set_state(state='running', message='正在下载原视频…', error='')
+        if cancel_event.is_set():
+            raise asr_engine.ASRCancelledError('已取消下载。')
+        set_state(state='running', stage='resolving', percent=None, message='正在解析视频地址…', error='', startedAt=time.time())
         if platform == 'douyin' and req['videoSources']:
             _download_media_stream(
                 req['videoSources'],
@@ -1161,7 +1226,9 @@ def _run_video_download(req: dict):
                 max_bytes=MAX_VIDEO,
                 timeout_s=600,
                 file_mode=0o644,
+                cancel_event=cancel_event,
                 label='视频',
+                on_progress=on_progress,
             )
         elif platform == 'bilibili' and req['dashVideoSources'] and req['audioSources']:
             ffmpeg = shutil.which('ffmpeg')
@@ -1174,7 +1241,9 @@ def _run_video_download(req: dict):
                 max_bytes=MAX_VIDEO,
                 timeout_s=600,
                 file_mode=0o600,
+                cancel_event=cancel_event,
                 label='视频轨',
+                on_progress=on_progress,
             )
             _download_media_stream(
                 req['audioSources'],
@@ -1183,9 +1252,11 @@ def _run_video_download(req: dict):
                 max_bytes=MAX_AUDIO,
                 timeout_s=300,
                 file_mode=0o600,
+                cancel_event=cancel_event,
                 label='音频轨',
+                on_progress=on_progress,
             )
-            set_state(message='正在合并音视频…')
+            set_state(stage='merging', percent=None, message='正在合并音视频…')
             merged = subprocess.run(
                 [
                     ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error',
@@ -1212,23 +1283,50 @@ def _run_video_download(req: dict):
                 max_bytes=MAX_VIDEO,
                 timeout_s=600,
                 file_mode=0o644,
+                cancel_event=cancel_event,
                 label='视频',
+                on_progress=on_progress,
             )
         else:
-            media_resolver.download_video_ytdlp(req['url'], final_path, timeout=600, max_filesize='1G')
+            media_resolver.download_video_ytdlp(
+                req['url'],
+                final_path,
+                cancel_event=cancel_event,
+                timeout=900,
+                max_filesize='4G',
+                on_progress=on_progress,
+            )
 
         size_bytes = final_path.stat().st_size if final_path.is_file() else 0
         set_state(
             state='done',
+            stage='done',
+            percent=100,
             path=str(final_path),
             filename=final_path.name,
             sizeBytes=size_bytes,
+            downloadedBytes=size_bytes,
+            totalBytes=size_bytes,
+            speedBps=0,
+            etaSeconds=0,
+            elapsedSeconds=round(time.monotonic() - start_mono, 1),
             message='下载完成',
+            finishedAt=time.time(),
+        )
+    except (asr_engine.ASRCancelledError, InterruptedError):
+        set_state(
+            state='cancelled',
+            stage='cancelled',
+            percent=None,
+            error='',
+            message='已取消下载',
             finishedAt=time.time(),
         )
     except Exception as exc:
         set_state(
             state='error',
+            stage='error',
+            percent=None,
             error=str(exc) or '视频下载失败。',
             message='下载失败',
             finishedAt=time.time(),
@@ -1236,6 +1334,49 @@ def _run_video_download(req: dict):
     finally:
         for p in (tmp_v, tmp_a, tmp_mux):
             p.unlink(missing_ok=True)
+
+
+def cancel_video_download(vid: str) -> dict:
+    with LOCK:
+        item = VIDEO_DOWNLOADS.get(vid)
+        if not item:
+            raise KeyError('下载任务不存在。')
+        ev = DOWNLOAD_CANCEL_EVENTS.setdefault(vid, threading.Event())
+        ev.set()
+        if item.get('state') in ('queued', 'running'):
+            item.update(message='正在取消…')
+        return item.copy()
+
+
+def reveal_local_file(raw_path: str) -> dict:
+    value = str(raw_path or '').strip()
+    if not value or len(value) > 1024 or re.search(r'[\x00-\x1f\x7f]', value):
+        raise ValueError('文件路径无效。')
+    target = Path(value).expanduser().resolve()
+    if not target.is_file():
+        raise ValueError('文件不存在，可能已被移动或删除。')
+    try:
+        cfg = load_summary_config()
+    except Exception:
+        cfg = {}
+    allowed_roots = [Path.home() / 'Downloads']
+    for key in ('videoDownloadDir', 'exportDir', 'exportTranscriptDir', 'exportSummaryDir'):
+        d = str(cfg.get(key) or '').strip()
+        if d:
+            allowed_roots.append(Path(d).expanduser())
+    allowed_resolved = []
+    for root in allowed_roots:
+        try:
+            allowed_resolved.append(root.resolve())
+        except OSError:
+            continue
+    if not any(target == r or r in target.parents for r in allowed_resolved):
+        raise ValueError('仅允许在已配置的下载或导出目录中显示文件。')
+    try:
+        subprocess.run(['/usr/bin/open', '-R', str(target)], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    except OSError as exc:
+        raise ValueError(f'无法打开访达：{exc}') from exc
+    return {'ok': True}
 
 
 def submit_video_download(data: dict) -> dict:
@@ -1247,18 +1388,31 @@ def submit_video_download(data: dict) -> dict:
         existing = VIDEO_DOWNLOADS.get(vid)
         if existing and existing.get('state') in ('queued', 'running'):
             return existing.copy()
+        ev = DOWNLOAD_CANCEL_EVENTS.get(vid)
+        if ev:
+            ev.clear()
+        else:
+            DOWNLOAD_CANCEL_EVENTS[vid] = threading.Event()
+        now = time.time()
         entry = {
             'id': vid,
             'platform': req['platform'],
             'title': req['title'],
             'targetDir': req['targetDir'],
             'state': 'queued',
+            'stage': 'queued',
+            'percent': None,
+            'downloadedBytes': 0,
+            'totalBytes': 0,
+            'speedBps': 0,
+            'etaSeconds': None,
             'message': '正在排队下载…',
             'error': '',
             'path': '',
             'filename': '',
             'sizeBytes': 0,
-            'createdAt': time.time(),
+            'createdAt': now,
+            'startedAt': now,
         }
         VIDEO_DOWNLOADS[vid] = entry
         snapshot = entry.copy()
@@ -2035,6 +2189,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('缺少视频信息或链接。')
             elif req_path == '/api/download-video':
                 self.send_json(202, submit_video_download(data))
+            elif req_path.startswith('/api/download-video/') and req_path.endswith('/cancel'):
+                vid = req_path[len('/api/download-video/'):-len('/cancel')]
+                try:
+                    self.send_json(200, cancel_video_download(vid))
+                except KeyError as exc:
+                    self.send_json(404, {'error': str(exc)})
+            elif req_path == '/api/reveal-file':
+                self.send_json(200, reveal_local_file(data.get('path')))
             elif req_path == '/api/pick-folder':
                 self.send_json(200, pick_local_folder(data.get('prompt')))
             elif req_path.startswith('/api/jobs/') and req_path.endswith('/export-obsidian'):

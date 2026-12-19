@@ -4,12 +4,15 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
 import time
 from urllib.parse import parse_qs, urlparse
+import urllib.request
 
 from asr_engine import format_timestamp
 
@@ -272,14 +275,157 @@ def format_subtitle_segments(segments: list[dict], max_span_sec: float = 15.0, m
     return '\n\n'.join(paragraphs)
 
 
-def _run_cancellable(cmd: list[str], *, timeout: int, cancel_event=None) -> subprocess.CompletedProcess:
+def _ytdlp_proxy_args() -> list[str]:
+    if any(os.environ.get(k) for k in ('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy')):
+        return []
+    try:
+        proxies = urllib.request.getproxies()
+    except Exception:
+        return []
+    proxy = proxies.get('https') or proxies.get('http') or ''
+    if proxy and re.match(r'^(?:https?|socks5h?)://', proxy, re.IGNORECASE):
+        return ['--proxy', proxy]
+    return []
+
+
+def _fmt_bytes(num: float | int) -> str:
+    n = float(num or 0)
+    if n <= 0:
+        return ''
+    if n >= 1024 * 1024 * 1024:
+        return f'{n / (1024 * 1024 * 1024):.2f} GB'
+    if n >= 1024 * 1024:
+        return f'{n / (1024 * 1024):.1f} MB'
+    return f'{max(1, round(n / 1024))} KB'
+
+
+def _fmt_eta(sec: float | int | None) -> str:
+    if sec is None or sec < 0:
+        return ''
+    s = int(sec)
+    if s >= 3600:
+        return f'{s // 3600}h{(s % 3600) // 60}m'
+    if s >= 60:
+        return f'{s // 60}m{s % 60:02d}s'
+    return f'{s}s'
+
+
+def _safe_float(raw: str) -> float | None:
+    s = str(raw or '').strip().rstrip('%')
+    if not s or s.upper() in ('NA', 'N/A', 'UNKNOWN', 'NONE'):
+        return None
+    try:
+        val = float(s)
+        return val if val == val else None
+    except ValueError:
+        return None
+
+
+def _make_ytdlp_line_handler(on_progress, stage_prefix: str = '正在下载'):
+    if not on_progress:
+        return None
+    last_emit = [0.0]
+    last_stage = ['']
+
+    def emit(payload: dict, force: bool = False):
+        now = time.monotonic()
+        stage_changed = payload.get('stage') != last_stage[0]
+        if not force and not stage_changed and now - last_emit[0] < 0.3:
+            return
+        last_stage[0] = payload.get('stage') or ''
+        last_emit[0] = now
+        try:
+            on_progress(payload)
+        except Exception:
+            pass
+
+    def handle_line(line: str):
+        if line.startswith('WVR_PROG|'):
+            parts = line.split('|')
+            if len(parts) < 9:
+                return
+            pct = _safe_float(parts[1])
+            dl_bytes = _safe_float(parts[2]) or 0.0
+            total_bytes = _safe_float(parts[3]) or _safe_float(parts[4]) or 0.0
+            speed = _safe_float(parts[5]) or 0.0
+            eta = _safe_float(parts[6])
+            frag_idx = _safe_float(parts[7])
+            frag_cnt = _safe_float(parts[8])
+
+            if pct is None and total_bytes > 0 and dl_bytes > 0:
+                pct = min(100.0, dl_bytes / total_bytes * 100.0)
+            if pct is None and frag_idx and frag_cnt and frag_cnt > 0:
+                pct = min(100.0, frag_idx / frag_cnt * 100.0)
+
+            msg_parts = [stage_prefix]
+            if pct is not None:
+                msg_parts[0] = f'{stage_prefix} {pct:.0f}%'
+            if total_bytes > 0:
+                msg_parts.append(f'{_fmt_bytes(dl_bytes)} / {_fmt_bytes(total_bytes)}')
+            elif dl_bytes > 0:
+                msg_parts.append(_fmt_bytes(dl_bytes))
+            elif frag_idx and frag_cnt:
+                msg_parts.append(f'{int(frag_idx)}/{int(frag_cnt)} 片')
+            if speed > 0:
+                msg_parts.append(f'{_fmt_bytes(speed)}/s')
+            if eta is not None and eta >= 0:
+                msg_parts.append(f'剩余 {_fmt_eta(eta)}')
+
+            emit({
+                'stage': 'downloading',
+                'percent': round(pct, 1) if pct is not None else None,
+                'downloadedBytes': int(dl_bytes),
+                'totalBytes': int(total_bytes),
+                'speedBps': int(speed),
+                'etaSeconds': int(eta) if eta is not None else None,
+                'message': ' · '.join(msg_parts),
+            }, force=pct is not None and pct >= 99.9)
+            return
+
+        if re.match(r'^\[(?:twitter|youtube|BiliBili|generic|extractor)\]', line, re.IGNORECASE):
+            if last_stage[0] != 'resolving':
+                emit({'stage': 'resolving', 'percent': None, 'message': '正在解析视频地址…'}, force=True)
+        elif re.match(r'^\[(?:Merger|Fixup|ExtractAudio|VideoRemuxer)\]', line, re.IGNORECASE):
+            if last_stage[0] != 'merging':
+                emit({'stage': 'merging', 'percent': None, 'message': '正在封装 MP4…'}, force=True)
+
+    return handle_line
+
+
+def _run_cancellable(cmd: list[str], *, timeout: int, cancel_event=None, on_line=None) -> subprocess.CompletedProcess:
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        bufsize=1,
     )
+    out_lines: list[str] = []
+    err_lines: list[str] = []
+
+    def _drain(stream, bucket):
+        try:
+            for raw in stream:
+                bucket.append(raw)
+                if on_line is not None:
+                    try:
+                        on_line(raw.rstrip('\r\n'))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_lines), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_lines), daemon=True)
+    t_out.start()
+    t_err.start()
+
     deadline = time.monotonic() + timeout
     while proc.poll() is None:
         if cancel_event and cancel_event.is_set():
@@ -289,6 +435,8 @@ def _run_cancellable(cmd: list[str], *, timeout: int, cancel_event=None) -> subp
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+            t_out.join(timeout=2)
+            t_err.join(timeout=2)
             raise InterruptedError('已取消任务。')
         if time.monotonic() > deadline:
             proc.terminate()
@@ -297,10 +445,13 @@ def _run_cancellable(cmd: list[str], *, timeout: int, cancel_event=None) -> subp
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+            t_out.join(timeout=2)
+            t_err.join(timeout=2)
             raise TimeoutError('媒体拉取超时，请重试。')
         time.sleep(0.15)
-    stdout, stderr = proc.communicate()
-    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    t_out.join(timeout=2)
+    t_err.join(timeout=2)
+    return subprocess.CompletedProcess(cmd, proc.returncode, ''.join(out_lines), ''.join(err_lines))
 
 
 def probe_metadata(url: str, timeout: int = 25) -> dict:
@@ -308,7 +459,7 @@ def probe_metadata(url: str, timeout: int = 25) -> dict:
     if not ytdlp:
         raise ValueError('缺少 yt-dlp，无法解析该链接。')
     completed = subprocess.run(
-        [ytdlp, '--dump-single-json', '--no-download', '--no-playlist', '--', url],
+        [ytdlp, *_ytdlp_proxy_args(), '--dump-single-json', '--no-download', '--no-playlist', '--', url],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -352,6 +503,7 @@ def fetch_subtitles_ytdlp(
         completed = _run_cancellable(
             [
                 ytdlp,
+                *_ytdlp_proxy_args(),
                 '--skip-download',
                 '--no-playlist',
                 '--write-subs',
@@ -385,7 +537,8 @@ def download_audio_ytdlp(
     url: str,
     output_path: Path,
     cancel_event=None,
-    timeout: int = 180,
+    timeout: int = 300,
+    on_progress=None,
 ) -> Path:
     ytdlp = shutil.which('yt-dlp')
     if not ytdlp:
@@ -395,18 +548,26 @@ def download_audio_ytdlp(
     tmp_prefix = output_path.with_suffix('.ytdlp.tmp')
     for old in output_path.parent.glob(tmp_prefix.name + '*'):
         old.unlink(missing_ok=True)
+    tpl = 'download:WVR_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s'
+    line_handler = _make_ytdlp_line_handler(on_progress, stage_prefix='正在下载音轨')
     try:
         completed = _run_cancellable(
             [
                 ytdlp,
+                *_ytdlp_proxy_args(),
                 '--no-playlist',
+                '--newline',
+                '--progress',
+                '--progress-template', tpl,
+                '--concurrent-fragments', '8',
                 '--max-filesize', '128m',
-                '-f', 'bestaudio[ext=m4a]/bestaudio[filesize<128M]/bestaudio/best',
+                '-f', 'bestaudio[ext=m4a][abr<=128]/bestaudio[abr<=128]/bestaudio[ext=m4a]/bestaudio/best',
                 '-o', f'{tmp_prefix}.%(ext)s',
                 '--', url,
             ],
             timeout=timeout,
             cancel_event=cancel_event,
+            on_line=line_handler,
         )
         if completed.returncode != 0:
             raise ValueError('yt-dlp 下载音频失败，请确认原视频可正常播放。')
@@ -424,8 +585,9 @@ def download_video_ytdlp(
     url: str,
     output_path: Path,
     cancel_event=None,
-    timeout: int = 600,
-    max_filesize: str = '1G',
+    timeout: int = 900,
+    max_filesize: str = '4G',
+    on_progress=None,
 ) -> Path:
     ytdlp = shutil.which('yt-dlp')
     if not ytdlp:
@@ -435,19 +597,27 @@ def download_video_ytdlp(
     tmp_prefix = output_path.with_name(f'.{output_path.stem}.ytdlp.tmp')
     for old in output_path.parent.glob(tmp_prefix.name + '*'):
         old.unlink(missing_ok=True)
+    tpl = 'download:WVR_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s'
+    line_handler = _make_ytdlp_line_handler(on_progress, stage_prefix='正在下载视频')
     try:
         completed = _run_cancellable(
             [
                 ytdlp,
+                *_ytdlp_proxy_args(),
                 '--no-playlist',
+                '--newline',
+                '--progress',
+                '--progress-template', tpl,
+                '--concurrent-fragments', '8',
                 '--max-filesize', max_filesize,
                 '--merge-output-format', 'mp4',
-                '-f', 'bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best',
+                '-f', 'bestvideo[ext=mp4][vcodec^=avc1][height<=1080]+bestaudio[ext=m4a]/bestvideo[ext=mp4][height<=1080]+bestaudio/best[ext=mp4][height<=1080]/bestvideo[height<=1080]+bestaudio/best',
                 '-o', f'{tmp_prefix}.%(ext)s',
                 '--', url,
             ],
             timeout=timeout,
             cancel_event=cancel_event,
+            on_line=line_handler,
         )
         if completed.returncode != 0:
             err = (completed.stderr or '').strip()

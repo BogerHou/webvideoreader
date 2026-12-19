@@ -608,6 +608,47 @@ class V08ServerTests(unittest.TestCase):
                 self.assertEqual(json.loads(r.read())['state'], 'done')
                 c.close()
 
+        # _run_cancellable drains large stdout (>128 KB) without pipe deadlock
+        import sys
+        seen_lines = []
+        big_out = media_resolver._run_cancellable(
+            [sys.executable, '-c', 'for i in range(4000): print("WVR_LINE_" + str(i) + "_" + "x"*40)'],
+            timeout=10,
+            on_line=seen_lines.append,
+        )
+        self.assertEqual(big_out.returncode, 0)
+        self.assertEqual(len(seen_lines), 4000)
+
+        # Progress parser extracts percent, bytes, speed, ETA, and message
+        events = []
+        handler = media_resolver._make_ytdlp_line_handler(events.append, stage_prefix='正在下载音轨')
+        handler('[twitter] 2130652859968733561: Downloading GraphQL JSON')
+        handler('WVR_PROG| 42.3%|13107200|30982144|NA|2097152|8|NA|NA')
+        self.assertEqual(events[0]['stage'], 'resolving')
+        self.assertEqual(events[-1]['percent'], 42.3)
+        self.assertIn('42%', events[-1]['message'])
+        self.assertIn('MB/s', events[-1]['message'])
+
+        # Cancel endpoint and reveal-file path restriction
+        server.VIDEO_DOWNLOADS['x_1876543210987654321']['state'] = 'running'
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request('POST', '/api/download-video/x_1876543210987654321/cancel', body='{}', headers={'X-Douyin-Reader-Token': 'v08-test-token'})
+        r = c.getresponse()
+        self.assertEqual(r.status, 200)
+        self.assertTrue(server.DOWNLOAD_CANCEL_EVENTS['x_1876543210987654321'].is_set())
+        r.read()
+        c.close()
+
+        c = HTTPConnection('127.0.0.1', host.server_port)
+        c.request('POST', '/api/reveal-file', body=json.dumps({'path': '/etc/hosts'}), headers={'X-Douyin-Reader-Token': 'v08-test-token', 'Content-Type': 'application/json'})
+        r = c.getresponse()
+        self.assertEqual(r.status, 400)
+        r.read()
+        c.close()
+
+        server.VIDEO_DOWNLOADS.clear()
+        server.DOWNLOAD_CANCEL_EVENTS.clear()
+
         # Folder picker endpoint (selected & cancelled)
         with patch.object(server.subprocess, 'run') as mock_run:
             mock_run.return_value = type('R', (), {'returncode': 0, 'stdout': str(clippings) + '\n', 'stderr': ''})()

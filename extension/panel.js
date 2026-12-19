@@ -39,7 +39,9 @@ let summarySubmitError = '';
 let renderedSummary = '';
 let lastTranscriptKey = '';
 let videoDownloadTimer = null;
+let videoDownloadTick = null;
 let videoDownloadingId = '';
+let lastVideoDownload = null;
 
 const autoSummaryAttempts = new Set();
 const scrollPositions = {current: 0, library: 0, settings: 0};
@@ -180,7 +182,10 @@ function updateProgress() {
     if ($('cancel-job')) $('cancel-job').hidden = true;
     return;
   }
-  $('progress-label').textContent = lastJob?.message && phase.step === 1 && /%/.test(lastJob.message)
+  $('progress-label').textContent = lastJob?.message && (
+    (phase.step === 1 && /%/.test(lastJob.message)) ||
+    (phase.step === 0 && /%|MB|KB|解析|封装|片/.test(lastJob.message))
+  )
     ? lastJob.message
     : phase.label;
   document.querySelectorAll('[data-stage]').forEach((el, i) => {
@@ -203,12 +208,104 @@ function formatBytes(bytes = 0) {
   return `${Math.max(1, Math.round(n / 1024))} KB`;
 }
 
+function stopVideoDownloadTimers() {
+  clearTimeout(videoDownloadTimer);
+  videoDownloadTimer = null;
+  if (videoDownloadTick) {
+    clearInterval(videoDownloadTick);
+    videoDownloadTick = null;
+  }
+}
+
 function setVideoDownloadStatus(text, isError = false) {
   const el = $('video-download-status');
-  if (!el) return;
-  el.textContent = text;
-  el.classList.toggle('error', isError);
-  el.hidden = !text;
+  const box = $('video-download-box');
+  if (el) {
+    el.textContent = text;
+    el.classList?.toggle('error', isError);
+  }
+  if (box) box.hidden = !text;
+  if (!text) {
+    if ($('video-download-meta')) $('video-download-meta').textContent = '';
+    if ($('video-download-bar')) $('video-download-bar').hidden = true;
+    if ($('cancel-video-download')) $('cancel-video-download').hidden = true;
+    if ($('reveal-video-download')) $('reveal-video-download').hidden = true;
+  }
+}
+
+function renderVideoDownload(dl) {
+  lastVideoDownload = dl;
+  if (!dl) {
+    setVideoDownloadStatus('');
+    return;
+  }
+  const active = ['queued', 'running'].includes(dl.state);
+  const statusEl = $('video-download-status');
+  const box = $('video-download-box');
+  const metaEl = $('video-download-meta');
+  const bar = $('video-download-bar');
+  const fill = $('video-download-fill');
+  const cancelBtn = $('cancel-video-download');
+  const revealBtn = $('reveal-video-download');
+
+  if (box) box.hidden = false;
+  if (dl.state === 'done') {
+    const sizeStr = formatBytes(dl.sizeBytes);
+    setVideoDownloadStatus(`已下载：${dl.filename}${sizeStr ? ` (${sizeStr})` : ''}`, false);
+    if (metaEl) metaEl.textContent = dl.elapsedSeconds ? `用时 ${time(dl.elapsedSeconds)}` : '';
+    if (bar) bar.hidden = true;
+    if (cancelBtn) cancelBtn.hidden = true;
+    if (revealBtn) revealBtn.hidden = !dl.path;
+  } else if (dl.state === 'error') {
+    setVideoDownloadStatus(dl.error || '视频下载失败。', true);
+    if (metaEl) metaEl.textContent = '';
+    if (bar) bar.hidden = true;
+    if (cancelBtn) cancelBtn.hidden = true;
+    if (revealBtn) revealBtn.hidden = true;
+  } else if (dl.state === 'cancelled') {
+    setVideoDownloadStatus('已取消下载', false);
+    if (metaEl) metaEl.textContent = '';
+    if (bar) bar.hidden = true;
+    if (cancelBtn) cancelBtn.hidden = true;
+    if (revealBtn) revealBtn.hidden = true;
+  } else {
+    if (statusEl) {
+      statusEl.textContent = dl.message || '正在下载原视频…';
+      statusEl.classList?.remove('error');
+    }
+    const started = dl.startedAt || dl.createdAt;
+    if (metaEl) {
+      metaEl.textContent = started ? `已用时 ${time(Math.max(0, Date.now() / 1000 - started))}` : '';
+    }
+    if (bar && fill) {
+      bar.hidden = false;
+      const pct = typeof dl.percent === 'number' && Number.isFinite(dl.percent) ? Math.max(0, Math.min(100, dl.percent)) : null;
+      if (pct !== null && dl.stage !== 'merging' && dl.stage !== 'resolving') {
+        fill.classList?.remove('indeterminate');
+        if (fill.style) fill.style.width = `${pct}%`;
+      } else {
+        fill.classList?.add('indeterminate');
+        if (fill.style) fill.style.width = '';
+      }
+    }
+    if (cancelBtn) {
+      cancelBtn.hidden = false;
+      cancelBtn.disabled = false;
+    }
+    if (revealBtn) revealBtn.hidden = true;
+  }
+
+  if (active && !videoDownloadTick) {
+    videoDownloadTick = setInterval(() => {
+      const started = lastVideoDownload?.startedAt || lastVideoDownload?.createdAt;
+      if ($('video-download-meta') && started && ['queued', 'running'].includes(lastVideoDownload?.state)) {
+        $('video-download-meta').textContent = `已用时 ${time(Math.max(0, Date.now() / 1000 - started))}`;
+      }
+    }, 1000);
+  } else if (!active && videoDownloadTick) {
+    clearInterval(videoDownloadTick);
+    videoDownloadTick = null;
+  }
 }
 
 function canDownloadVideo(v) {
@@ -556,9 +653,9 @@ function showVideo(v) {
   $('export-panel').open = false;
   $('export-content').value = 'transcript';
   clearTimeout(pollTimer);
-  clearTimeout(videoDownloadTimer);
-  videoDownloadTimer = null;
+  stopVideoDownloadTimers();
   videoDownloadingId = '';
+  lastVideoDownload = null;
   setVideoDownloadStatus('');
   closeStream();
   summarySubmitting = false;
@@ -636,6 +733,7 @@ function showVideo(v) {
   scrollPositions.current = 0;
   if (currentPage === 'current') window.scrollTo(0, 0);
   updateButtons();
+  if (v && token) void checkExistingVideoDownload(v.id, session.epoch);
 }
 
 async function extractCurrent() {
@@ -713,9 +811,9 @@ function renderJob(job) {
 
 async function subscribeJob(id, epoch) {
   clearTimeout(pollTimer);
-  clearTimeout(videoDownloadTimer);
-  videoDownloadTimer = null;
+  stopVideoDownloadTimers();
   videoDownloadingId = '';
+  lastVideoDownload = null;
   setVideoDownloadStatus('');
   closeStream();
   if (!token || typeof ReadableStream === 'undefined') {
@@ -1056,32 +1154,73 @@ async function watchCurrent() {
   }
 }
 
+async function checkExistingVideoDownload(id, epoch) {
+  try {
+    const resp = await fetch(base + '/api/download-video/' + encodeURIComponent(id), {
+      signal: AbortSignal.timeout(3000),
+      headers: {'X-Douyin-Reader-Token': token},
+    });
+    if (!resp.ok) return;
+    const dl = await resp.json();
+    if (!session.accepts(epoch, id) || !dl?.id) return;
+    if (['queued', 'running'].includes(dl.state)) {
+      videoDownloadingId = id;
+      renderVideoDownload(dl);
+      updateButtons();
+      videoDownloadTimer = setTimeout(() => pollVideoDownload(id, epoch), 1000);
+    } else if (dl.state === 'done' || dl.state === 'error') {
+      renderVideoDownload(dl);
+    }
+  } catch {}
+}
+
 async function pollVideoDownload(id, epoch) {
   clearTimeout(videoDownloadTimer);
   try {
     const dl = await request('/api/download-video/' + encodeURIComponent(id));
     if (!session.accepts(epoch, id)) return;
-    if (dl.state === 'done') {
+    if (['done', 'error', 'cancelled'].includes(dl.state)) {
+      stopVideoDownloadTimers();
       videoDownloadingId = '';
-      const sizeStr = formatBytes(dl.sizeBytes);
-      setVideoDownloadStatus(`已下载：${dl.filename}${sizeStr ? ` (${sizeStr})` : ''}`);
+      renderVideoDownload(dl);
       updateButtons();
       return;
     }
-    if (dl.state === 'error') {
-      videoDownloadingId = '';
-      setVideoDownloadStatus(dl.error || '视频下载失败。', true);
-      updateButtons();
-      return;
-    }
-    setVideoDownloadStatus(dl.message || '正在下载原视频…');
-    videoDownloadTimer = setTimeout(() => pollVideoDownload(id, epoch), 1200);
+    renderVideoDownload(dl);
+    videoDownloadTimer = setTimeout(() => pollVideoDownload(id, epoch), 900);
   } catch (e) {
     if (!session.accepts(epoch, id)) return;
+    stopVideoDownloadTimers();
     videoDownloadingId = '';
     setVideoDownloadStatus(e.message || '无法查询下载进度。', true);
     updateButtons();
   }
+}
+
+if ($('cancel-video-download')) {
+  $('cancel-video-download').onclick = async () => {
+    const v = session.current;
+    if (!v) return;
+    $('cancel-video-download').disabled = true;
+    try {
+      await request('/api/download-video/' + encodeURIComponent(v.id) + '/cancel', {});
+      setVideoDownloadStatus('正在取消下载…');
+    } catch (e) {
+      setVideoDownloadStatus(e.message || '取消下载失败。', true);
+      $('cancel-video-download').disabled = false;
+    }
+  };
+}
+
+if ($('reveal-video-download')) {
+  $('reveal-video-download').onclick = async () => {
+    if (!lastVideoDownload?.path) return;
+    try {
+      await request('/api/reveal-file', {path: lastVideoDownload.path});
+    } catch (e) {
+      status(e.message || '无法打开访达。', true);
+    }
+  };
 }
 
 if ($('download-video')) {
@@ -1090,7 +1229,7 @@ if ($('download-video')) {
     const epoch = session.epoch;
     if (!v || !canDownloadVideo(v) || videoDownloadingId === v.id) return;
     videoDownloadingId = v.id;
-    setVideoDownloadStatus('正在准备下载原视频…');
+    renderVideoDownload({state: 'queued', stage: 'resolving', message: '正在准备下载原视频…', startedAt: Date.now() / 1000});
     updateButtons();
     try {
       const payload = {
@@ -1112,12 +1251,13 @@ if ($('download-video')) {
       }
       if (!session.accepts(epoch, v.id)) return;
       if (!dl) throw new Error('未能启动视频下载，请在 chrome://extensions 重新加载影读。');
-      setVideoDownloadStatus(dl.message || '正在下载原视频…');
-      videoDownloadTimer = setTimeout(() => pollVideoDownload(v.id, epoch), 1000);
+      renderVideoDownload(dl);
+      videoDownloadTimer = setTimeout(() => pollVideoDownload(v.id, epoch), 800);
     } catch (e) {
       if (!session.accepts(epoch, v.id)) return;
+      stopVideoDownloadTimers();
       videoDownloadingId = '';
-      setVideoDownloadStatus(e.message || '视频下载失败。', true);
+      renderVideoDownload({state: 'error', error: e.message || '视频下载失败。'});
       updateButtons();
     }
   };
